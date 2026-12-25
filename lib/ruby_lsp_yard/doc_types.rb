@@ -3,20 +3,10 @@
 require "yard"
 
 module RubyLspYard
-  # Turns raw doc comments into the types named by their YARD tags.
+  # Reads YARD tags in raw doc comments.
   #
   # Results are cached by comment text, so an edited comment is simply a different key and nothing needs invalidating.
   class DocTypes
-    # A type as written in a tag, not yet resolved to a class.
-    #
-    # @!attribute [r] name
-    #   @return [String]
-    # @!attribute [r] params
-    #   @return [Array<Array<TypeRef>>] the possible types of each type parameter, e.g. `String` in `Array<String>`
-    # @!attribute [r] elements
-    #   @return [Array<Array<TypeRef>>, nil] the possible types at each position, for tuples like `Array(String, Symbol)`
-    TypeRef = Struct.new(:name, :params, :elements)
-
     # Keeps YARD from parsing the signature in `@overload`. On Ruby 4 that needs the `irb` gem, and without it YARD raises
     # a LoadError and we would lose every other tag in the comment.
     #
@@ -41,46 +31,20 @@ module RubyLspYard
     end
 
     def initialize
-      @tags = {}
+      @docs = {}
     end
 
     # @param comments [Array<String>] comment lines, including the leading `#`
-    # @return [Array<TypeRef>, nil] nil if there is no `@return` tag with types
-    def return_types(comments)
-      types_for(comments) { |tag| tag.tag_name == "return" }
-    end
+    # @return [Doc]
+    def read(comments)
+      text = comments.join("\n")
+      return @docs[text] if @docs.key?(text)
 
-    # @param comments [Array<String>] comment lines, including the leading `#`
-    # @param name [String] parameter name
-    # @return [Array<TypeRef>, nil] nil if there is no matching `@param` tag with types
-    def param_types(comments, name)
-      types_for(comments) { |tag| tag.tag_name == "param" && tag.name&.delete("*&:") == name }
-    end
-
-    # @param comments [Array<String>] comment lines, including the leading `#`
-    # @return [Array<Array<TypeRef>>, nil] types of each `@yieldparam` in order, nil if there are none
-    def yield_types(comments)
-      return if comments.empty?
-
-      found = tags(comments.join("\n")).select { |tag| tag.tag_name == "yieldparam" }
-      found.map { |tag| (tag.types || []).flat_map { |type| parse_type(type) } } unless found.empty?
+      @docs.clear if @docs.size >= MAX_CACHED_COMMENTS
+      @docs[text] = Doc.new(parse_tags(text)) { |type| parse_type(type) }
     end
 
     private
-
-    def types_for(comments, &matcher)
-      return if comments.empty?
-
-      types = tags(comments.join("\n")).select(&matcher).flat_map { |tag| tag.types || [] }
-      types.flat_map { |type| parse_type(type) } unless types.empty?
-    end
-
-    def tags(text)
-      return @tags[text] if @tags.key?(text)
-
-      @tags.clear if @tags.size >= MAX_CACHED_COMMENTS
-      @tags[text] = parse_tags(text)
-    end
 
     def parse_tags(text)
       return [] unless text.include?("@")
