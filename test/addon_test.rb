@@ -53,6 +53,18 @@ class AddonTest < Minitest::Test
     assert_includes completions("person.address.|\nfoo(1)", trigger: "."), "city"
   end
 
+  def test_completion_after_dot_in_braces_block
+    assert_includes completions("[person].each { |one| one.address.| }", trigger: "."), "city"
+  end
+
+  def test_completion_after_dot_in_do_block
+    assert_includes completions("[person].map(&:address).each do |place|\n  place.|\nend", trigger: "."), "city"
+  end
+
+  def test_completion_of_core_methods
+    assert_includes completions("person.address.city.|", trigger: "."), "upcase"
+  end
+
   def test_union_picks_the_member_with_the_method
     result = request("textDocument/definition", "either.ci|ty")
     assert_equal [3], result.map { |link| link.target_range.start.line }
@@ -93,10 +105,14 @@ class AddonTest < Minitest::Test
 
   def request(method, body, load_addons: true, **params)
     source = format(SOURCE, body)
-    before = source[0...source.index("|")]
+    # The last `|` marks the cursor; earlier ones belong to blocks
+    before, _, after = source.rpartition("|")
     position = { line: before.count("\n"), character: before.lines.last.length }
 
-    with_server(source.sub("|", ""), load_addons: load_addons) do |server, uri|
+    with_server(before + after, load_addons: load_addons) do |server, uri|
+      # The test server doesn't index the workspace, which is what normally adds core classes
+      server.global_state.graph.index_all([RBS_CORE])
+      server.global_state.graph.resolve
       server.process_message(
         id: 1, method: method, params: { textDocument: { uri: uri }, position: position, **params },
       )
