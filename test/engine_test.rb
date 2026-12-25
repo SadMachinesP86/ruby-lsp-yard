@@ -52,6 +52,17 @@ class EngineTest < Minitest::Test
       def mixed; end
 
       def to_s; end
+
+      # @yieldparam place [Address]
+      # @yieldparam count [Integer]
+      def visit; end
+    end
+
+    class Team
+      include Enumerable
+
+      # @yieldparam member [User]
+      def each; end
     end
 
     class Admin < User
@@ -134,6 +145,62 @@ class EngineTest < Minitest::Test
     body = (1..30).map { |i| "a#{i} = [a#{i - 1}.first, a#{i - 1}.first].first" }.join("\n")
     started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     assert_infers("", "a0 = x\n#{body}\na30.name|")
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+  end
+
+  # Block parameters
+  def test_each = assert_infers("User", "x.friends.each { |f| f.name| }")
+  def test_each_do = assert_infers("Address", "x.friends.each do |f|\n  a = f.address\n  a.name|\nend")
+  def test_each_with_index = assert_infers("Integer", "x.friends.each_with_index { |f, i| i.name| }")
+  def test_hash_each_key = assert_infers("Symbol", "x.places.each { |k, v| k.name| }")
+  def test_hash_each_value = assert_infers("Address", "x.places.each { |k, v| v.name| }")
+  def test_hash_each_pair = assert_infers("Array(Symbol, Address)", "x.places.each { |pair| pair.name| }")
+  def test_trailing_comma = assert_infers("Symbol", "x.places.each { |k,| k.name| }")
+  def test_nested_destructuring
+    assert_infers("Address", "x.places.each_with_index { |(k, v), i| v.name| }")
+  end
+  def test_splat_block_parameter = assert_infers("Array<Address>", "x.places.each { |k, *rest| rest.name| }")
+  def test_destructuring_array = assert_infers("User", "[x.friends].each { |a, b| b.name| }")
+  def test_each_with_object = assert_infers("Hash", "x.friends.each_with_object({}) { |f, memo| memo.name| }")
+  def test_numbered_parameter = assert_infers("User", "x.friends.each { _1.name| }")
+  def test_numbered_parameters = assert_infers("Address", "x.places.each { [_1, _2.name|] }")
+  def test_it = assert_infers("User", "x.friends.each { it.name| }")
+  def test_nested_blocks_with_parameters
+    assert_infers("User", "x.friends.each { |f| f.friends.each { |g| [f, g.name|] } }")
+    assert_infers("User", "x.friends.each { |f| f.places.each { |k, v| f.name| } }")
+  end
+  def test_block_parameter_reassigned = assert_infers("Address", "x.friends.each { |f| f = f.address; f.name| }")
+  def test_tap = assert_infers("User", "x.tap { |y| y.name| }")
+  def test_yieldparam = assert_infers("Address", "x.visit { |place, count| place.name| }")
+  def test_second_yieldparam = assert_infers("Integer", "x.visit { |place, count| count.name| }")
+  def test_enumerable_class = assert_infers("User", "Team.new.select { |member| member.name| }")
+  def test_enumerable_class_result = assert_infers("User", "Team.new.first.name|")
+  def test_undocumented_yield = assert_infers("", "x.undocumented { |a| a.name| }")
+  def test_unknown_receiver = assert_infers("", "y.each { |a| a.name| }")
+
+  # Results of blocks
+  def test_map = assert_infers("Array<Address>", "x.friends.map { |f| f.address }.name|")
+  def test_map_element = assert_infers("Address", "x.friends.map { |f| f.address }.first.name|")
+  def test_map_with_symbol = assert_infers("Address", "x.friends.map(&:address).first.name|")
+  def test_map_with_block_variable = assert_infers("Address", "x.friends.map { |f| a = f.address; a }.first.name|")
+  def test_flat_map = assert_infers("User", "x.friends.flat_map { |f| f.friends }.first.name|")
+  def test_flat_map_without_arrays = assert_infers("Address", "x.friends.flat_map(&:address).first.name|")
+  def test_group_by = assert_infers("Hash{Address => Array<User>}", "x.friends.group_by(&:address).name|")
+  def test_to_h = assert_infers("Address", "x.friends.to_h { |f| [f, f.address] }.values.first.name|")
+  def test_transform_values = assert_infers("Hash{Symbol => String}", "x.places.transform_values(&:city).name|")
+  def test_then = assert_infers("Address", "x.then { |y| y.address }.name|")
+  def test_select_keeps_type = assert_infers("Array<User>", "x.friends.select(&:admin?).name|")
+  def test_each_returns_self = assert_infers("Array<User>", "x.friends.each { |f| f }.name|")
+  def test_chained_blocks
+    assert_infers("String", "x.friends.map(&:address).reject { |a| a }.each { |a| a.city.name| }")
+  end
+  def test_enumerator = assert_infers("Integer", "x.friends.each.with_index { |f, i| i.name| }")
+  def test_map_with_index = assert_infers("User", "x.friends.map.with_index { |f, i| f.name| }")
+
+  def test_deeply_nested_blocks_stay_fast
+    body = "x.friends.map { |a0| " + (1..12).map { |i| "a#{i - 1}.friends.map { |a#{i}| " }.join + "a12.name|" + " }" * 13
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_infers("User", body)
     assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
   end
 

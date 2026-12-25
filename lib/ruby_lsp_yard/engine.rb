@@ -121,6 +121,8 @@ module RubyLspYard
         visit(node.value, scope, depth)
       when Prism::LocalVariableReadNode
         infer_local(node.name, node.location.start_offset, scope_for(scope, node.depth), depth)
+      when Prism::ItLocalVariableReadNode
+        infer_block_parameter(scope.nodes.last, :it, scope, depth)
       when Prism::CallNode
         infer_call(node, scope, depth)
       else
@@ -167,8 +169,12 @@ module RubyLspYard
       # `a.b = c` evaluates to `c`, whatever the method returns
       return visit(arguments.last, scope, depth) if node.attribute_write?
 
-      site = CallSite.new(node.name, arguments, node.block, scope, depth)
+      site = call_site(node, scope, depth)
       receivers(node, scope, depth).flat_map { |receiver| return_types(receiver, site) }.uniq
+    end
+
+    def call_site(node, scope, depth)
+      CallSite.new(node.name, node.arguments&.arguments || [], node.block, scope, depth)
     end
 
     def receivers(node, scope, depth)
@@ -242,7 +248,90 @@ module RubyLspYard
 
     def rbs_return_types(method, namespace, receiver, site)
       overload, bindings = match_overload(method, namespace, receiver, site)
-      overload ? @converter.convert(overload.type.return_type, receiver, bindings) : []
+      return [] unless overload
+
+      result = overload.block&.type&.return_type
+      if site.block && result&.free_variables&.any?
+        values = block_values(overload, receiver, bindings)
+        @converter.bind(result, block_result(site, values), bindings)
+      end
+      @converter.convert(overload.type.return_type, receiver, bindings)
+    end
+
+    # @return [Array<Type>] what the block given to a call evaluates to
+    def block_result(site, values)
+      block = site.block
+
+      if block.is_a?(Prism::BlockNode)
+        visit(block.body, enter(site.scope, block), site.depth)
+      elsif block.is_a?(Prism::BlockArgumentNode) && block.expression.is_a?(Prism::SymbolNode)
+        # `map(&:name)`
+        call = CallSite.new(block.expression.unescaped.to_sym, [], nil, site.scope, site.depth)
+        (values.first || []).flat_map { |type| return_types(type, call) }.uniq
+      else
+        []
+      end
+    end
+
+    # @return [Array<Array<Type>>] the possible types of each value a method passes to its block
+    def block_values(overload, receiver, bindings)
+      function = overload.block&.type
+      return [] unless function.is_a?(RBS::Types::Function)
+
+      parameters = function.required_positionals + function.optional_positionals + function.trailing_positionals
+      parameters.map { |parameter| @converter.convert(parameter.type, receiver, bindings) }
+    end
+
+    # @return [Array<Array<Type>>]
+    def yielded_values(receiver, site)
+      look_up(receiver, site) do |method, namespace|
+        if method.is_a?(RBS::Definition::Method)
+          overload, bindings = match_overload(method, namespace, receiver, site)
+          overload&.block ? block_values(overload, receiver, bindings) : []
+        else
+          documented_yield(method, receiver)
+        end
+      end || []
+    end
+
+    def documented_yield(method, receiver)
+      method.definitions.each do |definition|
+        params = @doc_types.yield_types(definition.comments.map(&:string))
+        return params.map { |refs| resolve_refs(refs, nesting_of(method), receiver) } if params
+      end
+
+      nil
+    end
+
+    def infer_block_parameter(block, name, scope, depth)
+      return [] unless block.is_a?(Prism::BlockNode) && depth <= MAX_DEPTH
+
+      outer = scope_for(scope, 1)
+      call = outer.nodes.last && call_with_block(outer.nodes.last, block)
+      return [] unless call
+
+      site = call_site(call, outer, depth)
+      receivers(call, outer, depth).each do |receiver|
+        types = BlockParameters.types_for(block, name, yielded_values(receiver, site)) do |elements|
+          named("Array").map { |type| Type.new(type.declaration, args: [elements]) }
+        end
+        return types if types&.any?
+      end
+
+      []
+    end
+
+    # @return [Prism::CallNode, nil] nil for blocks given to `super`
+    def call_with_block(node, block)
+      while node
+        return node if node.is_a?(Prism::CallNode) && node.block.equal?(block)
+
+        node = node.compact_child_nodes.find { |child| covers?(child, block) }
+      end
+    end
+
+    def enter(scope, block)
+      Scope.new(scope.nesting, scope.self_type, scope.nodes + [block])
     end
 
     # @return [Array(RBS::MethodType, Hash{Symbol => Array<Type>})] the overload with type variables known from the
@@ -263,9 +352,18 @@ module RubyLspYard
     end
 
     def class_bindings(namespace, receiver)
-      return {} if receiver.singleton || namespace.name != receiver.declaration.name
+      return {} if receiver.singleton
 
-      @rbs.definition(namespace).type_params.zip(receiver.args).to_h { |name, types| [name, types || []] }
+      args = namespace.name == receiver.declaration.name ? receiver.args : []
+      args = enumerable_args(receiver) if namespace.name == "Enumerable"
+      @rbs.definition(namespace).type_params.zip(args).to_h { |name, types| [name, types || []] }
+    end
+
+    # A class that includes Enumerable has the elements its own `each` is documented to yield
+    def enumerable_args(receiver)
+      each = receiver.methods_named(:each).first
+      values = each && documented_yield(each, receiver)
+      values&.size == 1 ? values : receiver.args
     end
 
     # Only says no if both sides are known
@@ -289,7 +387,11 @@ module RubyLspYard
 
       case write
       when nil
-        container.is_a?(Prism::DefNode) ? infer_parameter(container, name, scope, depth + 1) : []
+        case container
+        when Prism::DefNode then infer_parameter(container, name, scope, depth + 1)
+        when Prism::BlockNode then infer_block_parameter(container, name, scope, depth + 1)
+        else []
+        end
       when Prism::LocalVariableWriteNode, Prism::LocalVariableAndWriteNode
         visit(write.value, scope_at(write, scope), depth)
       when Prism::LocalVariableOrWriteNode

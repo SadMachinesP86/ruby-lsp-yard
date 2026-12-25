@@ -57,6 +57,15 @@ module RubyLspYard
       types_for(comments) { |tag| tag.tag_name == "param" && tag.name&.delete("*&:") == name }
     end
 
+    # @param comments [Array<String>] comment lines, including the leading `#`
+    # @return [Array<Array<TypeRef>>, nil] types of each `@yieldparam` in order, nil if there are none
+    def yield_types(comments)
+      return if comments.empty?
+
+      found = tags(comments.join("\n")).select { |tag| tag.tag_name == "yieldparam" }
+      found.map { |tag| (tag.types || []).flat_map { |type| parse_type(type) } } unless found.empty?
+    end
+
     private
 
     def types_for(comments, &matcher)
