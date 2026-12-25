@@ -18,6 +18,9 @@ class AddonTest < Minitest::Test
       def address; end
     end
 
+    # @return [Object]
+    def anything; end
+
     # @param person [User]
     # @param either [User, Address]
     def call(person, either)
@@ -61,6 +64,11 @@ class AddonTest < Minitest::Test
 
   def test_falls_back_to_ruby_lsp_guesses
     assert_includes completions("address.ci|"), "city"
+  end
+
+  def test_prefers_a_guess_with_the_method_over_a_documented_type_without_it
+    result = request("textDocument/definition", "address = anything\naddress.ci|ty")
+    assert_equal [3], result.map { |link| link.target_range.start.line }
   end
 
   def test_errors_fall_back_to_ruby_lsp
