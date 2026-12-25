@@ -60,6 +60,20 @@ class DocTypesTest < Minitest::Test
     assert_equal ["Foo"], names(@docs.read(comments).return_types)
   end
 
+  def test_overloads
+    comments = [
+      "# @overload foo(a, b = nil)", "#   Text", "#   @param a [Bar]", "#   @return [Baz]",
+      "# @overload foo { |x| }", "# @overload foo(a b)", "# @overload"
+    ]
+    first, second, third, fourth = @docs.read(comments).overloads
+    assert_equal [["Bar"], ["Baz"]], [names(first.param_types("a")), names(first.return_types)]
+    assert_equal [1, 1], [first.parameters.requireds.size, first.parameters.optionals.size]
+    assert_equal [false, true], [first.block?, second.block?]
+    assert_equal [true, true, false], [first, second, third].map(&:valid?)
+    assert_nil second.return_types
+    assert_nil fourth&.return_types
+  end
+
   # Anything written to the STDOUT constant would corrupt the language server's protocol stream
   def test_malformed_comments_write_nothing_to_stdout
     script = <<~RUBY

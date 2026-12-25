@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 module RubyLspYard
-  # Picks which of a method's RBS overloads a call uses.
+  # Picks which of a method's overloads a call uses.
   module Overloads
     class << self
       # @param method_types [Array<RBS::MethodType>]
@@ -16,6 +16,26 @@ module RubyLspYard
         fitting = candidates.select { |type| arity_fits?(type.type, arguments) }
 
         best_match(fitting) { |type| each_pair(type, arguments).map(&compatible) } || fitting.first || candidates.first
+      end
+
+      # @param docs [Array<Overload>]
+      # @param arguments [Array<Prism::Node>]
+      # @param has_block [Boolean]
+      # @yieldparam overload [Overload]
+      # @yieldparam name [Symbol] name of a positional parameter
+      # @yieldparam argument [Prism::Node]
+      # @yieldreturn [Boolean, nil]
+      # @return [Overload, nil] unlike {pick}, nil if none fits, since the method may also have general documentation
+      def pick_documented(docs, arguments, has_block, &compatible)
+        fitting = docs.select { |doc| !doc.valid? || documented_arity_fits?(doc.parameters, arguments) }
+        same_block = fitting.select { |doc| doc.block? == has_block }
+        fitting = same_block if same_block.any?
+
+        best_match(fitting) do |doc|
+          names = [*doc.parameters&.requireds, *doc.parameters&.optionals].map { |node| node.name if node.respond_to?(:name) }
+          pairs = names.zip(positional(arguments)).select(&:all?)
+          pairs.map { |name, argument| compatible.call(doc, name, argument) }
+        end
       end
 
       # @param method_type [RBS::MethodType]
@@ -47,14 +67,38 @@ module RubyLspYard
 
       def arity_fits?(function, arguments)
         return true unless function.is_a?(RBS::Types::Function)
+
+        count_fits?(
+          arguments,
+          required: function.required_positionals.size + function.trailing_positionals.size,
+          optional: function.optional_positionals.size,
+          rest: !function.rest_positionals.nil?,
+          keywords: keywords?(function),
+        )
+      end
+
+      # @param parameters [Prism::ParametersNode, nil]
+      def documented_arity_fits?(parameters, arguments)
+        # `(...)` takes anything
+        return true if parameters&.keyword_rest.is_a?(Prism::ForwardingParameterNode)
+
+        count_fits?(
+          arguments,
+          required: [*parameters&.requireds, *parameters&.posts].size,
+          optional: [*parameters&.optionals].size,
+          rest: !parameters&.rest.nil?,
+          keywords: [*parameters&.keywords, *parameters&.keyword_rest].any?,
+        )
+      end
+
+      def count_fits?(arguments, required:, optional:, rest:, keywords:)
         return true if arguments.any?(Prism::SplatNode)
 
-        required = function.required_positionals.size + function.trailing_positionals.size
         count = positional(arguments).size
         # Without keyword parameters, Ruby passes keywords as a trailing hash
-        count += 1 if count < arguments.size && !keywords?(function)
+        count += 1 if count < arguments.size && !keywords
 
-        count >= required && (function.rest_positionals || count <= required + function.optional_positionals.size)
+        count >= required && (rest || count <= required + optional)
       end
 
       def keywords?(function)

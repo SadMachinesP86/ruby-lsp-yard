@@ -47,16 +47,27 @@ module RubyLspYard
       return @docs[text] if @docs.key?(text)
 
       @docs.clear if @docs.size >= MAX_CACHED_COMMENTS
-      @docs[text] = Doc.new(parse_tags(text)) { |type| parse_type(type) }
+      @docs[text] = build(parse_tags(text.gsub(/^[ \t]*#+ ?/, "")))
     end
 
     private
 
-    def parse_tags(text)
-      return [] unless text.include?("@")
+    def build(tags)
+      overloads = tags.select { |tag| tag.tag_name == "overload" }.map do |tag|
+        signature, content = tag.text.split("\n", 2)
+        Overload.new(signature.to_s, parse_tags(content.to_s)) { |type| parse_type(type) }
+      end
 
-      docstring = text.gsub(/^[ \t]*#+ ?/, "")
-      YARD::Logger.instance.enter_level(YARD::Logger::FATAL) { YARD::DocstringParser.new(TagLibrary.new).parse(docstring).tags }
+      Doc.new(tags, overloads: overloads) { |type| parse_type(type) }
+    end
+
+    # @param docstring [String] without the leading `#`
+    def parse_tags(docstring)
+      return [] unless docstring.include?("@")
+
+      YARD::Logger.instance.enter_level(YARD::Logger::FATAL) do
+        YARD::DocstringParser.new(TagLibrary.new).parse(docstring).tags
+      end
     rescue StandardError, ScriptError
       []
     end

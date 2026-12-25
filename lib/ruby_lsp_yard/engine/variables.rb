@@ -264,7 +264,9 @@ module RubyLspYard
         return [] unless scope.self_type
 
         scope.self_type.methods_named(definition.name).each do |method|
-          types = documented_types(method, scope.self_type) { |doc| doc.param_types(name) }
+          types = documented_types(method, scope.self_type) do |doc|
+            doc.param_types(name) || doc.overloads.filter_map { |overload| overload.param_types(name) }.reduce(:|)
+          end
           return types if types
         end
 

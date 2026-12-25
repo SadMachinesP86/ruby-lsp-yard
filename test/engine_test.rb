@@ -51,6 +51,20 @@ class EngineTest < Minitest::Test
 
       def to_s; end
 
+      # @overload lookup(key)
+      #   @param key [Symbol]
+      #   @return [Address]
+      # @overload lookup(key)
+      #   @param key [Integer]
+      #   @return [Admin]
+      # @overload lookup(key, count)
+      #   @return [Array<Address>]
+      # @overload lookup
+      #   @yieldparam found [User]
+      #   @return [Integer]
+      # @return [String]
+      def lookup(*args); end
+
       # @yieldparam place [Address]
       # @yieldparam count [Integer]
       def visit; end
@@ -181,6 +195,28 @@ class EngineTest < Minitest::Test
       RUBY
       assert_infers_source("User", "class Child < Base\n  def go = @user.name|\nend", files: [path])
     end
+  end
+
+  # @overload
+  def test_overload_by_type
+    assert_infers("Address", "x.lookup(:a).name|")
+    assert_infers("Admin", "x.lookup(1).name|")
+  end
+  def test_overload_by_count = assert_infers("Array<Address>", "x.lookup(:a, 2).name|")
+  def test_overload_by_block = assert_infers("Integer", "x.lookup { |a| a }.name|")
+  def test_overload_yieldparam = assert_infers("User", "x.lookup { |a| a.name| }")
+  def test_overload_with_unknown_argument_uses_first = assert_infers("Address", "x.lookup(foo).name|")
+  def test_no_matching_overload_uses_general_return = assert_infers("String", "x.lookup(1, 2, 3).name|")
+  def test_params_from_overloads
+    assert_infers_source("User, Address", <<~RUBY)
+      class Service
+        # @overload call(x)
+        #   @param x [User]
+        # @overload call(x)
+        #   @param x [Address]
+        def call(x) = x.name|
+      end
+    RUBY
   end
 
   # Core and standard library

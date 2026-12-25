@@ -20,13 +20,36 @@ module RubyLspYard
         nil
       end
 
-      def documented_yield(method, receiver)
+      # @param site [CallSite]
+      # @return [Array<Type>, nil]
+      def documented_result(method, receiver, site)
+        documented_types(method, receiver) do |doc|
+          overload = overload_for(doc, method, receiver, site)
+          overload&.return_types || doc.return_types || doc.overloads.filter_map(&:return_types).first
+        end
+      end
+
+      # @param site [CallSite, nil] nil if any call will do
+      # @return [Array<Array<Type>>, nil] the possible types of each value the method passes to its block
+      def documented_yield(method, receiver, site = nil)
         method.definitions.each do |definition|
-          params = doc_of(definition).yield_types
+          doc = doc_of(definition)
+          overload = overload_for(doc, method, receiver, site) if site
+          params = overload&.yield_types || doc.yield_types || doc.overloads.filter_map(&:yield_types).first
           return params.map { |refs| resolve_refs(refs, nesting_of(method), receiver) } if params
         end
 
         nil
+      end
+
+      # @return [Overload, nil]
+      def overload_for(doc, method, receiver, site)
+        return if doc.overloads.empty?
+
+        Overloads.pick_documented(doc.overloads, site.arguments, !site.block.nil?) do |overload, name, argument|
+          expected = resolve_refs(overload.param_types(name) || [], nesting_of(method), receiver)
+          accepts?(expected, visit(argument, site.scope, site.depth))
+        end
       end
 
       # @return [Doc]

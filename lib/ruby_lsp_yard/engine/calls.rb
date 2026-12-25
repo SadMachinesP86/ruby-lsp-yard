@@ -33,7 +33,7 @@ module RubyLspYard
           if method.is_a?(RBS::Definition::Method)
             rbs_return_types(method, namespace, receiver, site)
           else
-            documented_types(method, receiver, &:return_types) || attribute_types(method, receiver, site.depth)
+            documented_result(method, receiver, site) || attribute_types(method, receiver, site.depth)
           end
         end || []
       end
@@ -150,7 +150,7 @@ module RubyLspYard
             overload, bindings = match_overload(method, namespace, receiver, site)
             overload&.block ? block_values(overload, receiver, bindings) : []
           else
-            documented_yield(method, receiver)
+            documented_yield(method, receiver, site)
           end
         end || []
       end
