@@ -30,7 +30,7 @@ gem "ruby-lsp-yard", path: "../ruby-lsp-yard", require: false, group: :developme
 - Instance, class and global variables and constants, from their documentation or else everything assigned to them
 - `# @type [Foo]` above an assignment, or `# @type name [Foo]` to say which variable is meant
 
-When it finds nothing, Ruby LSP's own heuristics apply.
+Hovering a variable or parameter shows its inferred type. When the add-on finds nothing, Ruby LSP's own heuristics apply.
 
 ## Not supported yet
 
