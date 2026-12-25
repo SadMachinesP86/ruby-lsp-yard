@@ -49,10 +49,10 @@ module RubyLspYard
     # @param doc_types [DocTypes]
     # @param rbs [RbsLibrary]
     def initialize(graph, doc_types: DocTypes.new, rbs: RbsLibrary.shared)
-      @graph = graph
+      @constants = ConstantLookup.new(graph)
       @doc_types = doc_types
       @rbs = rbs
-      @converter = RbsConverter.new(rbs) { |name| resolve_namespace(name, []) }
+      @converter = RbsConverter.new(rbs) { |name| @constants.find(name, []) }
       @results = {}.compare_by_identity
     end
 
@@ -69,7 +69,7 @@ module RubyLspYard
     # @return [Type, nil]
     def type_named(name)
       attached = name.sub(/::<[^>]+>\z/, "")
-      declaration = resolve_namespace(attached, [])
+      declaration = @constants.find(attached, [])
       Type.new(declaration, singleton: attached != name) if declaration
     end
 
@@ -115,7 +115,7 @@ module RubyLspYard
       when Prism::UnlessNode
         visit(node.statements, scope, depth) | visit(node.else_clause, scope, depth)
       when Prism::ConstantReadNode, Prism::ConstantPathNode
-        declaration = resolve_namespace(node.slice, scope.nesting)
+        declaration = @constants.find(node.slice, scope.nesting)
         declaration ? [Type.new(declaration, singleton: true)] : []
       when Prism::LocalVariableWriteNode
         visit(node.value, scope, depth)
@@ -132,15 +132,6 @@ module RubyLspYard
 
     def named(*names)
       names.filter_map { |name| type_named(name) }
-    end
-
-    # @return [Rubydex::Namespace, nil]
-    def resolve_namespace(name, nesting)
-      # rubydex does not understand a leading `::`
-      nesting = [] if name.start_with?("::")
-      declaration = @graph.resolve_constant(name.delete_prefix("::"), nesting)
-      declaration = declaration.target if declaration.is_a?(Rubydex::ConstantAlias)
-      declaration if declaration.is_a?(Rubydex::Namespace)
     end
 
     # Prism's `depth` counts how many scopes outward a variable was declared
@@ -182,7 +173,7 @@ module RubyLspYard
     end
 
     def return_types(receiver, site)
-      return new_instance(receiver) if site.name == :new && receiver.singleton
+      return new_instance(receiver) if %i[new allocate].include?(site.name) && receiver.singleton
 
       element = element_at(receiver, site)
       return element if element
@@ -511,7 +502,7 @@ module RubyLspYard
         return args.flatten.map { |type| Type.new(type.declaration, singleton: true) }
       end
 
-      declaration = resolve_namespace(ref.name, nesting)
+      declaration = @constants.find(ref.name, nesting)
       return [] unless declaration
 
       # `Array<A, B>` is an array of either in YARD, not an Array with two type parameters

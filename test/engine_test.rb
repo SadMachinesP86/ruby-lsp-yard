@@ -235,6 +235,54 @@ class EngineTest < Minitest::Test
     RUBY
   end
 
+  # Each of these spellings appears only in the comment
+  def test_names_not_written_anywhere_in_code
+    ["Outer::Middle::Inner", "Middle::Inner", "Inner", "::Outer::Middle::Inner", "Outer::Middle::Other::Inner"].each do |name|
+      assert_infers_source("Outer::Middle::Inner", <<~RUBY)
+        module Outer
+          class Middle
+            class Inner; end
+            class Other < Middle; end
+
+            # @return [#{name}]
+            def build; end
+
+            def call
+              build.name|
+            end
+          end
+        end
+      RUBY
+    end
+  end
+
+  def test_qualified_name_does_not_find_top_level_constant
+    assert_infers_source("", <<~RUBY)
+      class Service
+        # @return [Service::String]
+        def build; end
+
+        def call = build.name|
+      end
+    RUBY
+  end
+
+  def test_name_falls_back_to_outer_scope
+    assert_infers_source("Lib::User::Card", <<~RUBY)
+      module Lib
+        class User
+          class Card; end
+        end
+        module Views
+          class User; end
+          # @return [User::Card]
+          def self.build; end
+        end
+      end
+      Lib::Views.build.name|
+    RUBY
+  end
+
   def test_constant_alias
     assert_infers_source("User", "Person = User\nPerson.new.name|")
   end
