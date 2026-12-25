@@ -45,6 +45,12 @@ class DocTypesTest < Minitest::Test
     assert_empty @docs.return_types(["# @return [Array<]"])
   end
 
+  # YARD needs the irb gem for overload signatures on Ruby 4, and it isn't in this bundle
+  def test_overload_does_not_hide_other_tags
+    comments = ["# @overload foo(a)", "#   @param a [Bar]", "#   @return [Bar]", "# @return [Foo]"]
+    assert_equal ["Foo"], names(@docs.return_types(comments))
+  end
+
   # Anything written to the STDOUT constant would corrupt the language server's protocol stream
   def test_malformed_comments_write_nothing_to_stdout
     script = <<~RUBY

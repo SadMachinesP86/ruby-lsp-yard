@@ -35,8 +35,9 @@ module RubyLspYard
       types = @yard_engine.infer(node.receiver, scope)
       type = types.find { |candidate| candidate.methods_named(node.name).any? } || types.first
       RubyLsp::TypeInferrer::Type.new(type.name) if type
-    rescue StandardError => e
-      # Never let a bug here break features that work without the add-on
+    rescue StandardError, ScriptError, SystemStackError => e
+      # Never let a bug here break features that work without the add-on. ruby-lsp itself only rescues StandardError, so
+      # anything else, such as a LoadError from a missing gem, would stop the server.
       warn("ruby-lsp-yard: #{e.full_message(highlight: false)}")
       nil
     end

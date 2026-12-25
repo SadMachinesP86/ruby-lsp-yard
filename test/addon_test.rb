@@ -64,12 +64,15 @@ class AddonTest < Minitest::Test
   end
 
   def test_errors_fall_back_to_ruby_lsp
-    broken = Object.new
-    def broken.type_named(_name) = raise("boom")
+    # LoadError is not a StandardError, so ruby-lsp would not survive it
+    [RuntimeError, LoadError].each do |error|
+      broken = Object.new
+      broken.define_singleton_method(:type_named) { |_name| raise error, "boom" }
 
-    RubyLspYard::Engine.stub(:new, broken) do
-      _out, err = capture_io { assert_includes completions("address.ci|"), "city" }
-      assert_match "boom", err
+      RubyLspYard::Engine.stub(:new, broken) do
+        _out, err = capture_io { assert_includes completions("address.ci|"), "city" }
+        assert_match "boom", err
+      end
     end
   end
 

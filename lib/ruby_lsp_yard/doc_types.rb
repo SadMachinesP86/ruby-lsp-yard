@@ -17,6 +17,16 @@ module RubyLspYard
     #   @return [Array<Array<TypeRef>>, nil] the possible types at each position, for tuples like `Array(String, Symbol)`
     TypeRef = Struct.new(:name, :params, :elements)
 
+    # Keeps YARD from parsing the signature in `@overload`. On Ruby 4 that needs the `irb` gem, and without it YARD raises
+    # a LoadError and we would lose every other tag in the comment.
+    #
+    # @private
+    class TagLibrary < YARD::Tags::Library
+      def overload_tag(text)
+        YARD::Tags::Tag.new("overload", text)
+      end
+    end
+
     MAX_CACHED_COMMENTS = 5_000
 
     # @private
@@ -67,15 +77,15 @@ module RubyLspYard
       return [] unless text.include?("@")
 
       docstring = text.gsub(/^[ \t]*#+ ?/, "")
-      YARD::Logger.instance.enter_level(YARD::Logger::FATAL) { YARD::DocstringParser.new.parse(docstring).tags }
-    rescue StandardError
+      YARD::Logger.instance.enter_level(YARD::Logger::FATAL) { YARD::DocstringParser.new(TagLibrary.new).parse(docstring).tags }
+    rescue StandardError, ScriptError
       []
     end
 
     def parse_type(string)
       PARSER.parse(string).flat_map { |node| convert(node) }
-    rescue SyntaxError, StandardError
-      # YARD signals unparsable types with SyntaxError, which is not a StandardError
+    rescue StandardError, ScriptError
+      # YARD signals unparsable types with SyntaxError, which is a ScriptError
       []
     end
 
