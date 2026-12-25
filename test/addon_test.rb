@@ -1,0 +1,95 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+# Sends real requests through a ruby-lsp server
+class AddonTest < Minitest::Test
+  include RubyLsp::TestHelper
+
+  SOURCE = <<~RUBY
+    class Address
+      # The city's name
+      # @return [String]
+      def city; end
+    end
+
+    class User
+      # @return [Address]
+      def address; end
+    end
+
+    # @param person [User]
+    # @param either [User, Address]
+    def call(person, either)
+      %s
+    end
+  RUBY
+
+  def test_definition
+    result = request("textDocument/definition", "place = person.address\nplace.ci|ty")
+    assert_equal [3], result.map { |link| link.target_range.start.line }
+  end
+
+  def test_hover
+    assert_match "The city's name", request("textDocument/hover", "person.address.ci|ty").contents.value
+  end
+
+  def test_completion_with_partial_name
+    assert_includes completions("person.address.ci|"), "city"
+  end
+
+  def test_completion_directly_after_dot
+    assert_includes completions("person.address.|", trigger: "."), "city"
+  end
+
+  def test_completion_after_dot_with_code_below
+    assert_includes completions("place = person.address\nplace.|\nputs place", trigger: "."), "city"
+  end
+
+  def test_completion_after_dot_with_call_below
+    assert_includes completions("person.address.|\nfoo(1)", trigger: "."), "city"
+  end
+
+  def test_union_picks_the_member_with_the_method
+    result = request("textDocument/definition", "either.ci|ty")
+    assert_equal [3], result.map { |link| link.target_range.start.line }
+  end
+
+  def test_stock_behaviour_without_the_addon
+    assert_empty completions("place = person.address\nplace.ci|", load_addons: false)
+  end
+
+  def test_falls_back_to_ruby_lsp_guesses
+    assert_includes completions("address.ci|"), "city"
+  end
+
+  def test_errors_fall_back_to_ruby_lsp
+    broken = Object.new
+    def broken.type_named(_name) = raise("boom")
+
+    RubyLspYard::Engine.stub(:new, broken) do
+      _out, err = capture_io { assert_includes completions("address.ci|"), "city" }
+      assert_match "boom", err
+    end
+  end
+
+  private
+
+  def completions(body, trigger: nil, **options)
+    context = trigger ? { triggerKind: 2, triggerCharacter: trigger } : { triggerKind: 1 }
+    request("textDocument/completion", body, context: context, **options).map(&:label)
+  end
+
+  def request(method, body, load_addons: true, **params)
+    source = format(SOURCE, body)
+    before = source[0...source.index("|")]
+    position = { line: before.count("\n"), character: before.lines.last.length }
+
+    with_server(source.sub("|", ""), load_addons: load_addons) do |server, uri|
+      server.process_message(
+        id: 1, method: method, params: { textDocument: { uri: uri }, position: position, **params },
+      )
+      pop_result(server).response
+    end
+  end
+end

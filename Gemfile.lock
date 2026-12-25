@@ -1,0 +1,50 @@
+PATH
+  remote: .
+  specs:
+    ruby-lsp-yard (0.1.0)
+      yard (~> 0.9.37)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    language_server-protocol (3.17.0.5)
+    logger (1.7.0)
+    minitest (5.27.0)
+    prism (1.9.0)
+    rake (13.4.2)
+    rbs (3.10.4)
+      logger
+      tsort
+    ruby-lsp (0.27.0.beta5)
+      language_server-protocol (~> 3.17.0)
+      prism (>= 1.2, < 2.0)
+      rbs (>= 3, < 5)
+      rubydex (>= 0.4.0, < 0.5.0)
+    rubydex (0.4.4-x86_64-linux)
+    tsort (0.2.0)
+    yard (0.9.38)
+
+PLATFORMS
+  x86_64-linux
+
+DEPENDENCIES
+  minitest (~> 5.16)
+  rake (~> 13.0)
+  ruby-lsp (>= 0.27.0.beta5, < 0.28.0)
+  ruby-lsp-yard!
+
+CHECKSUMS
+  language_server-protocol (3.17.0.5) sha256=fd1e39a51a28bf3eec959379985a72e296e9f9acfce46f6a79d31ca8760803cc
+  logger (1.7.0) sha256=196edec7cc44b66cfb40f9755ce11b392f21f7967696af15d274dde7edff0203
+  minitest (5.27.0) sha256=2d3b17f8a36fe7801c1adcffdbc38233b938eb0b4966e97a6739055a45fa77d5
+  prism (1.9.0) sha256=7b530c6a9f92c24300014919c9dcbc055bf4cdf51ec30aed099b06cd6674ef85
+  rake (13.4.2) sha256=cb825b2bd5f1f8e91ca37bddb4b9aaf345551b4731da62949be002fa89283701
+  rbs (3.10.4) sha256=b17d7c4be4bb31a11a3b529830f0aa206a807ca42f2e7921a3027dfc6b7e5ce8
+  ruby-lsp (0.27.0.beta5) sha256=4e5ee1d9edfce8ad1024a876d31a5bdf7300a9c42f249b71de0cad1b9899a2e2
+  ruby-lsp-yard (0.1.0)
+  rubydex (0.4.4-x86_64-linux) sha256=6c9144ac21ec4455850bc3b087f0bdce350af9358429675610c9d61fb8bfccfd
+  tsort (0.2.0) sha256=9650a793f6859a43b6641671278f79cfead60ac714148aabe4e3f0060480089f
+  yard (0.9.38) sha256=721fb82afb10532aa49860655f6cc2eaa7130889df291b052e1e6b268283010f
+
+BUNDLED WITH
+  4.0.8

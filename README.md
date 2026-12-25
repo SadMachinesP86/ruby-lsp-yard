@@ -1,0 +1,39 @@
+# ruby-lsp-yard
+
+A [Ruby LSP](https://github.com/Shopify/ruby-lsp) add-on that infers types from YARD documentation. It improves
+completion, hover, go to definition, signature help and references for method calls:
+
+```ruby
+# @param person [User]
+def ship(person)
+  place = person.address # User#address has `@return [Address]`
+  place.                 # completes the methods of Address
+end
+```
+
+## Usage
+
+Needs `ruby-lsp` 0.27.0.beta5 or a later 0.27 version. Add the gem to your project's Gemfile and restart the server:
+
+```ruby
+gem "ruby-lsp-yard", path: "../ruby-lsp-yard", require: false, group: :development
+```
+
+## What it understands
+
+- `@param` and `@return`, including unions, `self`, `Boolean`, `Class<Foo>` and docs inherited from ancestors
+- Method chains, `.new`, `||`, `&&`, `if` and ternary expressions
+- Local variables, including inside blocks, and parameter default values
+
+When it finds nothing, Ruby LSP's own heuristics apply.
+
+## Not supported yet
+
+- Return types of core and standard library methods, type parameters (`Array<Foo>`) and block parameters
+- Instance variables, `@type` and `@overload`
+- Flow-sensitive typing: the closest assignment above the cursor wins, whichever branch it is in
+- Showing every member of a union: one with the method being called is used, or else the first
+
+## Development
+
+Run `bundle exec rake test`. All use of Ruby LSP internals is in `lib/ruby_lsp_yard/inferrer_patch.rb`.

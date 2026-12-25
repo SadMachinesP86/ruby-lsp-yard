@@ -1,0 +1,152 @@
+# frozen_string_literal: true
+
+require "test_helper"
+
+class EngineTest < Minitest::Test
+  RBS_CORE = File.join(Gem::Specification.find_by_name("rbs").full_gem_path, "core")
+
+  MODELS = <<~RUBY
+    class Address
+      # @return [String]
+      def city; end
+    end
+
+    class User
+      # @return [Address]
+      attr_reader :address
+
+      # @return [User]
+      def self.find; end
+
+      # @return [self]
+      def touch; end
+
+      # @return [Address, nil]
+      def old_address; end
+
+      # @return [Class<Address>]
+      def address_class; end
+
+      # @return [Boolean]
+      def admin?; end
+
+      # @return [::Address]
+      def absolute; end
+
+      def undocumented; end
+    end
+
+    class Admin < User
+      def touch; end
+      def old_address; end
+    end
+  RUBY
+
+  def test_param = assert_infers("User", "x.name|")
+  def test_chain = assert_infers("Address", "x.address.name|")
+  def test_long_chain = assert_infers("String", "x.address.city.name|")
+  def test_safe_navigation = assert_infers("Address", "x&.address&.name|")
+  def test_assignment = assert_infers("Address", "a = x.address\na.name|")
+  def test_assignment_chain = assert_infers("String", "a = x.address\nb = a.city\nb.name|")
+  def test_reassignment_uses_closest = assert_infers("Address", "a = x\na = x.address\na.name|")
+  def test_reassigned_from_itself = assert_infers("Address", "x = x.address\nx.name|")
+  def test_ignores_later_assignment = assert_infers("User", "x.name|\nx = 1")
+  def test_or_assignment = assert_infers("User, Address", "x ||= Address.new\nx.name|")
+  def test_or = assert_infers("Address, User", "a = x.old_address || User.new\na.name|")
+  def test_ternary = assert_infers("Address, User", "a = y ? Address.new : x\na.name|")
+  def test_nil_is_dropped = assert_infers("Address", "x.old_address.name|")
+  def test_new = assert_infers("Address", "Address.new.name|")
+  def test_singleton_method = assert_infers("Address", "User.find.address.name|")
+  def test_self_return = assert_infers("User", "x.touch.name|")
+  def test_self_return_keeps_subclass = assert_infers("Admin", "Admin.new.touch.name|")
+  def test_class_of = assert_infers("Address::<Address>", "x.address_class.name|")
+  def test_class_of_new = assert_infers("Address", "x.address_class.new.name|")
+  def test_boolean = assert_infers("TrueClass, FalseClass", "x.admin?.name|")
+  def test_absolute_name = assert_infers("Address", "x.absolute.name|")
+  def test_inherits_documentation = assert_infers("Address", "Admin.new.old_address.name|")
+  def test_undocumented = assert_infers("", "x.undocumented.name|")
+  def test_unknown_method = assert_infers("", "x.nope.name|")
+  def test_undocumented_param = assert_infers("", "y.name|")
+  def test_implicit_self = assert_infers("Address", "helper.name|")
+  def test_default_value = assert_infers("Address", "opt.name|")
+  def test_rest_parameter = assert_infers("Array", "rest.name|")
+  def test_destructuring_hides_param = assert_infers("", "x, y = foo\nx.name|")
+  def test_self_referential_loop = assert_infers("", "a = a\na.name|")
+  def test_multibyte_source = assert_infers("Address", "a = x.address # é 日本\n'日本'; a.name|")
+
+  def test_block_reads_outer_variable = assert_infers("User", "foo { x.name| }")
+  def test_nested_blocks = assert_infers("Address", "a = x.address\nfoo { bar { a.name| } }")
+  def test_block_parameter_shadows = assert_infers("", "foo { |x| x.name| }")
+  def test_assignment_inside_block = assert_infers("Address", "foo { a = x.address; a.name| }")
+  def test_block_assigns_outer_variable = assert_infers("Address", "a = 1\nfoo { a = x.address }\na.name|")
+  def test_sibling_block_variables_are_separate = assert_infers("", "foo { a = x }\nfoo { |a| a.name| }")
+
+  def test_singleton_method_params
+    assert_infers_source("Address", <<~RUBY)
+      class Service
+        # @param x [User]
+        def self.call(x)
+          x.address.name|
+        end
+      end
+    RUBY
+  end
+
+  def test_names_resolve_from_the_documented_method
+    assert_infers_source("Outer::Inner", <<~RUBY)
+      module Outer
+        class Inner; end
+        class Factory
+          # @return [Inner]
+          def build; end
+        end
+      end
+      Outer::Factory.new.build.name|
+    RUBY
+  end
+
+  def test_constant_alias
+    assert_infers_source("User", "Person = User\nPerson.new.name|")
+  end
+
+  private
+
+  def assert_infers(expected, body)
+    assert_infers_source(expected, <<~RUBY)
+      class Service
+        # @return [Address]
+        def helper; end
+
+        # @param x [User]
+        def call(x, y, opt = Address.new, *rest)
+          #{body}
+        end
+      end
+    RUBY
+  end
+
+  # @param source [String] `|` directly after `name` marks the call whose receiver is inferred
+  def assert_infers_source(expected, source)
+    position = source.index("name|")
+    source = source.sub("name|", "name")
+    graph = Rubydex::Graph.new
+    graph.index_all([RBS_CORE])
+    graph.index_source("file:///models.rb", MODELS, "ruby")
+    graph.index_source("file:///test.rb", source, "ruby")
+    graph.resolve
+
+    result = Prism.parse(source)
+    context = RubyLsp::RubyDocument.locate(
+      result.value,
+      position,
+      code_units_cache: result.code_units_cache(Encoding::UTF_32LE),
+      node_types: [Prism::CallNode],
+    )
+    engine = RubyLspYard::Engine.new(graph)
+    self_name = RubyLsp::TypeInferrer.new(graph).infer_self_type(context).name
+    scope = RubyLspYard::Scope.new(
+      context.nesting, engine.type_named(self_name), context.instance_variable_get(:@nesting_nodes)
+    )
+    assert_equal expected, engine.infer(context.node.receiver, scope).map(&:name).join(", ")
+  end
+end
