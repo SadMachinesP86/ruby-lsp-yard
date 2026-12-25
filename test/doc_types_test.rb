@@ -13,7 +13,17 @@ class DocTypesTest < Minitest::Test
 
   def test_type_parameters
     ref = @docs.return_types(["# @return [Array<Foo::Bar>]"]).first
-    assert_equal ["Array", ["Foo::Bar"]], [ref.name, names(ref.params)]
+    assert_equal ["Array", [["Foo::Bar"]]], [ref.name, ref.params.map { |refs| names(refs) }]
+  end
+
+  def test_hash_syntax
+    ref = @docs.return_types(["# @return [Hash{Symbol, String => Array<Foo>}]"]).first
+    assert_equal [["Symbol", "String"], ["Array"]], ref.params.map { |refs| names(refs) }
+  end
+
+  def test_tuple
+    ref = @docs.return_types(["# @return [Array(Foo, Bar)]"]).first
+    assert_equal [["Foo"], ["Bar"]], ref.elements.map { |refs| names(refs) }
   end
 
   def test_multiple_return_tags_form_a_union

@@ -12,8 +12,10 @@ module RubyLspYard
     # @!attribute [r] name
     #   @return [String]
     # @!attribute [r] params
-    #   @return [Array<TypeRef>] type parameters, e.g. `String` in `Array<String>`
-    TypeRef = Struct.new(:name, :params)
+    #   @return [Array<Array<TypeRef>>] the possible types of each type parameter, e.g. `String` in `Array<String>`
+    # @!attribute [r] elements
+    #   @return [Array<Array<TypeRef>>, nil] the possible types at each position, for tuples like `Array(String, Symbol)`
+    TypeRef = Struct.new(:name, :params, :elements)
 
     MAX_CACHED_COMMENTS = 5_000
 
@@ -81,11 +83,23 @@ module RubyLspYard
     #
     # @return [Array<TypeRef>]
     def convert(node)
-      members = node.respond_to?(:types) ? node.types : []
-      # Unions in brackets and intersections have no name of their own
-      return members.flat_map { |member| convert(member) } unless node.name
+      case node
+      when YARD::Tags::TypesExplainer::HashCollectionType
+        [TypeRef.new(node.name, [node.key_types, node.value_types].map { |types| convert_all(types) })]
+      when YARD::Tags::TypesExplainer::FixedCollectionType
+        elements = node.types.map { |type| convert(type) }
+        [TypeRef.new(node.name, [elements.flatten.uniq], elements)]
+      else
+        members = node.respond_to?(:types) ? node.types : []
+        # Unions in brackets and intersections have no name of their own
+        return convert_all(members) unless node.name
 
-      [TypeRef.new(node.name, members.flat_map { |member| convert(member) })]
+        [TypeRef.new(node.name, members.map { |member| convert(member) })]
+      end
+    end
+
+    def convert_all(nodes)
+      nodes.flat_map { |node| convert(node) }
     end
   end
 end

@@ -22,6 +22,8 @@ gem "ruby-lsp-yard", path: "../ruby-lsp-yard", require: false, group: :developme
 ## What it understands
 
 - `@param` and `@return`, including unions, `self`, `Boolean`, `Class<Foo>` and docs inherited from ancestors
+- Core and standard library methods, using the signatures in the `rbs` gem
+- Type parameters: `Array<Foo>`, `Hash{Symbol => Foo}`, `Array(Foo, Bar)` and array and hash literals
 - Method chains, `.new`, `||`, `&&`, `if` and ternary expressions
 - Local variables, including inside blocks, and parameter default values
 
@@ -29,7 +31,7 @@ When it finds nothing, Ruby LSP's own heuristics apply.
 
 ## Not supported yet
 
-- Return types of core and standard library methods, type parameters (`Array<Foo>`) and block parameters
+- Block parameters
 - Instance variables, `@type` and `@overload`
 - Flow-sensitive typing: the closest assignment above the cursor wins, whichever branch it is in
 - Showing every member of a union: one with the method being called is used, or else the first

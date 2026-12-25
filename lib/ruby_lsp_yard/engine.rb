@@ -6,7 +6,24 @@ module RubyLspYard
   # Works only on Prism nodes and a rubydex graph and knows nothing about ruby-lsp. Returns an empty array whenever it is
   # not sure. `nil` is left out of results: it is never the interesting receiver for navigation or completion.
   class Engine
-    MAX_DEPTH = 20
+    MAX_DEPTH = 50
+
+    # Large literals are usually data, where the first few entries say enough
+    MAX_LITERAL_ELEMENTS = 20
+
+    # What is known about a method call apart from its receiver.
+    #
+    # @!attribute [r] name
+    #   @return [Symbol]
+    # @!attribute [r] arguments
+    #   @return [Array<Prism::Node>]
+    # @!attribute [r] block
+    #   @return [Prism::BlockNode, Prism::BlockArgumentNode, nil]
+    # @!attribute [r] scope
+    #   @return [Scope]
+    # @!attribute [r] depth
+    #   @return [Integer]
+    CallSite = Struct.new(:name, :arguments, :block, :scope, :depth)
 
     LITERALS = {
       Prism::StringNode => "String",
@@ -14,15 +31,12 @@ module RubyLspYard
       Prism::XStringNode => "String",
       Prism::SymbolNode => "Symbol",
       Prism::InterpolatedSymbolNode => "Symbol",
-      Prism::ArrayNode => "Array",
-      Prism::HashNode => "Hash",
       Prism::IntegerNode => "Integer",
       Prism::FloatNode => "Float",
       Prism::RationalNode => "Rational",
       Prism::ImaginaryNode => "Complex",
       Prism::RegularExpressionNode => "Regexp",
       Prism::InterpolatedRegularExpressionNode => "Regexp",
-      Prism::RangeNode => "Range",
       Prism::LambdaNode => "Proc",
       Prism::TrueNode => "TrueClass",
       Prism::FalseNode => "FalseClass",
@@ -33,43 +47,78 @@ module RubyLspYard
 
     # @param graph [Rubydex::Graph]
     # @param doc_types [DocTypes]
-    def initialize(graph, doc_types: DocTypes.new)
+    # @param rbs [RbsLibrary]
+    def initialize(graph, doc_types: DocTypes.new, rbs: RbsLibrary.shared)
       @graph = graph
       @doc_types = doc_types
+      @rbs = rbs
+      @converter = RbsConverter.new(rbs) { |name| resolve_namespace(name, []) }
+      @results = {}.compare_by_identity
     end
 
     # @param node [Prism::Node, nil]
     # @param scope [Scope]
     # @return [Array<Type>]
-    def infer(node, scope, depth = 0)
-      return [] if node.nil? || depth > MAX_DEPTH
+    def infer(node, scope)
+      # Results only hold for one state of the graph
+      @results.clear
+      visit(node, scope, 0)
+    end
 
-      depth += 1
+    # @param name [String] type name, e.g. `Foo::Bar` or `Foo::Bar::<Bar>`
+    # @return [Type, nil]
+    def type_named(name)
+      attached = name.sub(/::<[^>]+>\z/, "")
+      declaration = resolve_namespace(attached, [])
+      Type.new(declaration, singleton: attached != name) if declaration
+    end
+
+    private
+
+    # Remembers each node's result: expressions often share parts, which would otherwise multiply the work
+    def visit(node, scope, depth)
+      return [] if node.nil? || depth > MAX_DEPTH
+      return @results[node] if @results.key?(node)
+
+      @results[node] = [] # in case the node turns out to depend on itself
+      @results[node] = visit_node(node, scope, depth + 1)
+    end
+
+    def visit_node(node, scope, depth)
       literal = LITERALS[node.class]
       return named(literal) if literal
 
       case node
       when Prism::SelfNode
         [scope.self_type].compact
+      when Prism::ArrayNode
+        array_type(node, scope, depth)
+      when Prism::HashNode
+        hash_type(node, scope, depth)
+      when Prism::RangeNode
+        bounds = visit(node.left, scope, depth) | visit(node.right, scope, depth)
+        named("Range").map { |type| Type.new(type.declaration, args: [bounds]) }
+      when Prism::BeginNode
+        visit(node.statements, scope, depth)
       when Prism::ParenthesesNode
-        infer(node.body, scope, depth)
+        visit(node.body, scope, depth)
       when Prism::StatementsNode
-        infer(node.body.last, scope, depth)
+        visit(node.body.last, scope, depth)
       when Prism::ElseNode
-        infer(node.statements, scope, depth)
+        visit(node.statements, scope, depth)
       when Prism::OrNode
-        infer(node.left, scope, depth) | infer(node.right, scope, depth)
+        visit(node.left, scope, depth) | visit(node.right, scope, depth)
       when Prism::AndNode
-        infer(node.right, scope, depth)
+        visit(node.right, scope, depth)
       when Prism::IfNode
-        infer(node.statements, scope, depth) | infer(node.subsequent, scope, depth)
+        visit(node.statements, scope, depth) | visit(node.subsequent, scope, depth)
       when Prism::UnlessNode
-        infer(node.statements, scope, depth) | infer(node.else_clause, scope, depth)
+        visit(node.statements, scope, depth) | visit(node.else_clause, scope, depth)
       when Prism::ConstantReadNode, Prism::ConstantPathNode
         declaration = resolve_namespace(node.slice, scope.nesting)
-        declaration ? [Type.new(declaration, true)] : []
+        declaration ? [Type.new(declaration, singleton: true)] : []
       when Prism::LocalVariableWriteNode
-        infer(node.value, scope, depth)
+        visit(node.value, scope, depth)
       when Prism::LocalVariableReadNode
         infer_local(node.name, node.location.start_offset, scope_for(scope, node.depth), depth)
       when Prism::CallNode
@@ -78,16 +127,6 @@ module RubyLspYard
         []
       end
     end
-
-    # @param name [String] type name, e.g. `Foo::Bar` or `Foo::Bar::<Bar>`
-    # @return [Type, nil]
-    def type_named(name)
-      attached = name.sub(/::<[^>]+>\z/, "")
-      declaration = resolve_namespace(attached, [])
-      Type.new(declaration, attached != name) if declaration
-    end
-
-    private
 
     def named(*names)
       names.filter_map { |name| type_named(name) }
@@ -107,19 +146,137 @@ module RubyLspYard
       levels.zero? ? scope : Scope.new(scope.nesting, scope.self_type, scope.nodes[0...-levels] || [])
     end
 
-    def infer_call(node, scope, depth)
-      receivers = node.receiver ? infer(node.receiver, scope, depth) : [scope.self_type].compact
-      receivers.flat_map { |receiver| return_types(receiver, node.name) }.uniq
+    def array_type(node, scope, depth)
+      elements = node.elements.first(MAX_LITERAL_ELEMENTS).map { |element| visit(element, scope, depth) }
+      fixed = node.elements.size <= MAX_LITERAL_ELEMENTS && node.elements.none?(Prism::SplatNode)
+      named("Array").map do |type|
+        Type.new(type.declaration, args: [elements.flatten.uniq], elements: fixed ? elements : nil)
+      end
     end
 
-    def return_types(receiver, method_name)
-      methods = receiver.methods_named(method_name)
+    def hash_type(node, scope, depth)
+      pairs = node.elements.first(MAX_LITERAL_ELEMENTS).grep(Prism::AssocNode)
+      args = [pairs.map(&:key), pairs.map(&:value)].map do |nodes|
+        nodes.flat_map { |element| visit(element, scope, depth) }.uniq
+      end
+      named("Hash").map { |type| Type.new(type.declaration, args: args) }
+    end
 
-      if method_name == :new && receiver.singleton && (methods.empty? || methods.first.owner.name == "Class")
+    def infer_call(node, scope, depth)
+      arguments = node.arguments&.arguments || []
+      # `a.b = c` evaluates to `c`, whatever the method returns
+      return visit(arguments.last, scope, depth) if node.attribute_write?
+
+      site = CallSite.new(node.name, arguments, node.block, scope, depth)
+      receivers(node, scope, depth).flat_map { |receiver| return_types(receiver, site) }.uniq
+    end
+
+    def receivers(node, scope, depth)
+      node.receiver ? visit(node.receiver, scope, depth) : [scope.self_type].compact
+    end
+
+    def return_types(receiver, site)
+      return new_instance(receiver) if site.name == :new && receiver.singleton
+
+      element = element_at(receiver, site)
+      return element if element
+
+      look_up(receiver, site) do |method, namespace|
+        if method.is_a?(RBS::Definition::Method)
+          rbs_return_types(method, namespace, receiver, site)
+        else
+          documented_types(method, receiver) { |comments| @doc_types.return_types(comments) }
+        end
+      end || []
+    end
+
+    # Goes through the implementations of a method, nearest first, until the block returns something. Overrides thereby
+    # inherit documentation from their ancestors.
+    #
+    # @param receiver [Type]
+    # @param site [CallSite]
+    # @yieldparam method [Rubydex::Declaration, RBS::Definition::Method]
+    # @yieldparam namespace [Rubydex::Namespace]
+    # @return [Object, nil]
+    def look_up(receiver, site)
+      overridden = false
+
+      receiver.lookup_chain.each do |namespace|
+        declaration = namespace.member("#{site.name}()")
+        result = yield(declaration, namespace) if declaration
+        return result if result
+
+        method = @rbs.definition(namespace)&.methods&.[](site.name)
+        # An undocumented `User#select` or `#open` has nothing to do with the private methods in Kernel
+        return if method&.private? && overridden
+
+        result = yield(method, namespace) if method
+        return result if result
+
+        overridden ||= !declaration.nil?
+      end
+
+      nil
+    end
+
+    def new_instance(receiver)
+      constructor = receiver.methods_named(:new).first
+      if constructor.nil? || constructor.owner.name == "Class" || @rbs.definition(receiver.declaration)
         return [receiver.instance]
       end
 
-      documented_types(methods, receiver) { |comments| @doc_types.return_types(comments) }
+      documented_types(constructor, receiver) { |comments| @doc_types.return_types(comments) } || []
+    end
+
+    # RBS can't describe which element of a tuple is returned
+    def element_at(receiver, site)
+      return unless receiver.elements
+
+      argument = site.arguments.first
+      case site.name
+      when :[] then receiver.elements[argument.value] if site.arguments.one? && argument.is_a?(Prism::IntegerNode)
+      when :first then receiver.elements.first unless argument
+      when :last then receiver.elements.last unless argument
+      end
+    end
+
+    def rbs_return_types(method, namespace, receiver, site)
+      overload, bindings = match_overload(method, namespace, receiver, site)
+      overload ? @converter.convert(overload.type.return_type, receiver, bindings) : []
+    end
+
+    # @return [Array(RBS::MethodType, Hash{Symbol => Array<Type>})] the overload with type variables known from the
+    #   receiver and arguments
+    def match_overload(method, namespace, receiver, site)
+      bindings = class_bindings(namespace, receiver)
+      overload = Overloads.pick(method.method_types, site.arguments, !site.block.nil?) do |parameter, argument|
+        accepts?(@converter.convert(parameter, receiver, bindings), visit(argument, site.scope, site.depth))
+      end
+      return unless overload
+
+      Overloads.each_pair(overload, site.arguments).each do |parameter, argument|
+        next if parameter.free_variables.empty?
+
+        @converter.bind(parameter, visit(argument, site.scope, site.depth), bindings)
+      end
+      [overload, bindings]
+    end
+
+    def class_bindings(namespace, receiver)
+      return {} if receiver.singleton || namespace.name != receiver.declaration.name
+
+      @rbs.definition(namespace).type_params.zip(receiver.args).to_h { |name, types| [name, types || []] }
+    end
+
+    # Only says no if both sides are known
+    def accepts?(expected, actual)
+      return true if expected.empty? || actual.empty?
+
+      actual.any? do |type|
+        expected.any? do |other|
+          type.singleton == other.singleton && type.declaration.ancestors.any? { |a| a.name == other.declaration.name }
+        end
+      end
     end
 
     def infer_local(name, before, scope, depth)
@@ -134,10 +291,10 @@ module RubyLspYard
       when nil
         container.is_a?(Prism::DefNode) ? infer_parameter(container, name, scope, depth + 1) : []
       when Prism::LocalVariableWriteNode, Prism::LocalVariableAndWriteNode
-        infer(write.value, scope_at(write, scope), depth)
+        visit(write.value, scope_at(write, scope), depth)
       when Prism::LocalVariableOrWriteNode
         infer_local(name, write.location.start_offset, scope, depth + 1) |
-          infer(write.value, scope_at(write, scope), depth)
+          visit(write.value, scope_at(write, scope), depth)
       else
         # Assigned in a way we can't follow, such as destructuring. Older assignments no longer apply.
         []
@@ -205,35 +362,40 @@ module RubyLspYard
       default = (parameters.optionals + parameters.keywords).find do |parameter|
         parameter.respond_to?(:value) && parameter.name == name
       end
-      default ? infer(default.value, scope, depth) : []
+      default ? visit(default.value, scope, depth) : []
     end
 
     def documented_parameter(definition, name, scope)
       return [] unless scope.self_type
 
-      methods = scope.self_type.methods_named(definition.name)
-      documented_types(methods, scope.self_type) { |comments| @doc_types.param_types(comments, name.to_s) }
-    end
-
-    # Uses the nearest implementation that has the tag, so overrides inherit documentation from their ancestors.
-    #
-    # @param methods [Array<Rubydex::Declaration>]
-    # @param self_type [Type] what `self` means in the tag
-    # @yieldparam comments [Array<String>]
-    # @yieldreturn [Array<DocTypes::TypeRef>, nil]
-    # @return [Array<Type>]
-    def documented_types(methods, self_type)
-      methods.each do |method|
-        method.definitions.each do |definition|
-          refs = yield(definition.comments.map(&:string))
-          next unless refs
-
-          nesting = method.owner.name.split("::").reject { |part| part.start_with?("<") }
-          return refs.flat_map { |ref| resolve_ref(ref, nesting, self_type) }.uniq
-        end
+      scope.self_type.methods_named(definition.name).each do |method|
+        types = documented_types(method, scope.self_type) { |comments| @doc_types.param_types(comments, name.to_s) }
+        return types if types
       end
 
       []
+    end
+
+    # @param method [Rubydex::Declaration]
+    # @param self_type [Type] what `self` means in the tag
+    # @yieldparam comments [Array<String>]
+    # @yieldreturn [Array<DocTypes::TypeRef>, nil]
+    # @return [Array<Type>, nil] nil if no definition of the method has the tag
+    def documented_types(method, self_type)
+      method.definitions.each do |definition|
+        refs = yield(definition.comments.map(&:string))
+        return resolve_refs(refs, nesting_of(method), self_type) if refs
+      end
+
+      nil
+    end
+
+    def nesting_of(method)
+      method.owner.name.split("::").reject { |part| part.start_with?("<") }
+    end
+
+    def resolve_refs(refs, nesting, self_type)
+      refs.flat_map { |ref| resolve_ref(ref, nesting, self_type) }.uniq
     end
 
     # @return [Array<Type>]
@@ -242,13 +404,18 @@ module RubyLspYard
       return named(*SPECIAL_TYPES[ref.name]) if SPECIAL_TYPES.key?(ref.name)
       return [] unless ref.name.match?(/\A(::)?[A-Z]/)
 
-      if %w[Class Module].include?(ref.name) && ref.params.any?
-        return ref.params.flat_map { |param| resolve_ref(param, nesting, self_type) }
-            .map { |type| Type.new(type.declaration, true) }
+      args = ref.params.map { |refs| resolve_refs(refs, nesting, self_type) }
+      if %w[Class Module].include?(ref.name) && args.any?
+        return args.flatten.map { |type| Type.new(type.declaration, singleton: true) }
       end
 
       declaration = resolve_namespace(ref.name, nesting)
-      declaration ? [Type.new(declaration, false)] : []
+      return [] unless declaration
+
+      # `Array<A, B>` is an array of either in YARD, not an Array with two type parameters
+      args = [args.flatten.uniq] if args.size > 1 && @rbs.arity(declaration.name) == 1
+      elements = ref.elements&.map { |refs| resolve_refs(refs, nesting, self_type) }
+      [Type.new(declaration, args: args, elements: elements)]
     end
   end
 end

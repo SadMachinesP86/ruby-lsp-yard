@@ -17,6 +17,8 @@ module RubyLspYard
       DocTypes.redirect_yard_logger
       ::RubyLsp::TypeInferrer.prepend(InferrerPatch)
       InferrerPatch.enabled = true
+      # Keeps the first completion from having to wait
+      Thread.new { RbsLibrary.shared.load }
     end
 
     # @return [void]

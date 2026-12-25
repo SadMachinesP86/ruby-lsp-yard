@@ -34,6 +34,24 @@ class EngineTest < Minitest::Test
       def absolute; end
 
       def undocumented; end
+
+      # Undocumented, and named like private methods in Kernel
+      def select; end
+      def open; end
+
+      # @return [Array<User>]
+      def friends; end
+
+      # @return [Hash{Symbol => Address}]
+      def places; end
+
+      # @return [Array(Address, Integer)]
+      def pair; end
+
+      # @return [Array<Address, User>]
+      def mixed; end
+
+      def to_s; end
     end
 
     class Admin < User
@@ -59,7 +77,7 @@ class EngineTest < Minitest::Test
   def test_singleton_method = assert_infers("Address", "User.find.address.name|")
   def test_self_return = assert_infers("User", "x.touch.name|")
   def test_self_return_keeps_subclass = assert_infers("Admin", "Admin.new.touch.name|")
-  def test_class_of = assert_infers("Address::<Address>", "x.address_class.name|")
+  def test_class_of = assert_infers("Class<Address>", "x.address_class.name|")
   def test_class_of_new = assert_infers("Address", "x.address_class.new.name|")
   def test_boolean = assert_infers("TrueClass, FalseClass", "x.admin?.name|")
   def test_absolute_name = assert_infers("Address", "x.absolute.name|")
@@ -73,6 +91,51 @@ class EngineTest < Minitest::Test
   def test_destructuring_hides_param = assert_infers("", "x, y = foo\nx.name|")
   def test_self_referential_loop = assert_infers("", "a = a\na.name|")
   def test_multibyte_source = assert_infers("Address", "a = x.address # é 日本\n'日本'; a.name|")
+
+  # Core and standard library
+  def test_core_return = assert_infers("String", "x.address.city.upcase.name|")
+  def test_core_return_through_local = assert_infers("Integer", "a = x.address.city.length\na.name|")
+  def test_core_self_return = assert_infers("Address", "x.address.freeze.name|")
+  def test_core_boolean = assert_infers("TrueClass, FalseClass", "x.friends.empty?.name|")
+  def test_core_singleton_method = assert_infers("String", "File.read('a').name|")
+  def test_class_name = assert_infers("String", "x.class.name.name|")
+  def test_class_methods_without_own_singleton = assert_infers("String", "Address.inspect.name|")
+  def test_undocumented_override_inherits_core_type = assert_infers("String", "x.to_s.name|")
+  def test_undocumented_method_named_like_private_core_method
+    assert_infers("", "x.select.name|")
+    assert_infers("", "x.open.name|")
+  end
+
+  def test_core_new = assert_infers("Array", "Array.new.name|")
+  def test_attribute_write = assert_infers("Address", "a = (x.foo = Address.new)\na.name|")
+
+  # Type parameters
+  def test_element = assert_infers("User", "x.friends.first.name|")
+  def test_array_overload_by_arity = assert_infers("Array<User>", "x.friends.first(2).name|")
+  def test_index = assert_infers("User", "x.friends[0].name|")
+  def test_index_overload_by_type = assert_infers("Array<User>", "x.friends[0..1].name|")
+  def test_hash_index = assert_infers("Address", "x.places[:home].name|")
+  def test_hash_fetch = assert_infers("Address", "x.places.fetch(:home).name|")
+  def test_hash_fetch_default = assert_infers("Address, User", "x.places.fetch(:home, x).name|")
+  def test_hash_values = assert_infers("Address", "x.places.values.last.name|")
+  def test_tuple_index = assert_infers("Integer", "x.pair[1].name|")
+  def test_tuple_last = assert_infers("Integer", "x.pair.last.name|")
+  def test_tuple_first = assert_infers("Address", "x.pair.first.name|")
+  def test_yard_array_with_several_types = assert_infers("Address, User", "x.mixed.first.name|")
+  def test_array_literal = assert_infers("Address", "[x.address].sample.name|")
+  def test_array_literal_index = assert_infers("Address", "[x, x.address][1].name|")
+  def test_hash_literal = assert_infers("Address", "a = { a: x.address }\na[:a].name|")
+  def test_empty_array_literal = assert_infers("", "[].first.name|")
+  def test_range = assert_infers("Integer", "(1..3).first.name|")
+  def test_compact_flatten_and_sort = assert_infers("User", "x.friends.compact.sort.reverse.first.name|")
+  def test_concatenation = assert_infers("Array<User|Address>", "(x.friends + [x.address]).name|")
+
+  def test_shared_subexpressions_stay_fast
+    body = (1..30).map { |i| "a#{i} = [a#{i - 1}.first, a#{i - 1}.first].first" }.join("\n")
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_infers("", "a0 = x\n#{body}\na30.name|")
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5
+  end
 
   def test_block_reads_outer_variable = assert_infers("User", "foo { x.name| }")
   def test_nested_blocks = assert_infers("Address", "a = x.address\nfoo { bar { a.name| } }")
@@ -147,6 +210,6 @@ class EngineTest < Minitest::Test
     scope = RubyLspYard::Scope.new(
       context.nesting, engine.type_named(self_name), context.instance_variable_get(:@nesting_nodes)
     )
-    assert_equal expected, engine.infer(context.node.receiver, scope).map(&:name).join(", ")
+    assert_equal expected, engine.infer(context.node.receiver, scope).map(&:to_s).join(", ")
   end
 end
