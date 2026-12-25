@@ -9,13 +9,13 @@ module RubyLspYard
       # @param has_block [Boolean]
       # @yieldparam parameter [RBS::Types::t] type of a positional parameter
       # @yieldparam argument [Prism::Node]
-      # @yieldreturn [Boolean] whether the argument may be passed there
+      # @yieldreturn [Boolean, nil] whether the argument can be passed there, nil if that is unknown
       # @return [RBS::MethodType, nil] the closest one if none fits exactly, since code is often incomplete
       def pick(method_types, arguments, has_block, &compatible)
         candidates = method_types.select { |type| has_block ? type.block : !type.block&.required }
         fitting = candidates.select { |type| arity_fits?(type.type, arguments) }
 
-        fitting.find { |type| each_pair(type, arguments).all?(&compatible) } || fitting.first || candidates.first
+        best_match(fitting) { |type| each_pair(type, arguments).map(&compatible) } || fitting.first || candidates.first
       end
 
       # @param method_type [RBS::MethodType]
@@ -31,6 +31,16 @@ module RubyLspYard
             parameter = parameters[index] || function.rest_positionals
             [parameter.type, argument] if parameter
           end
+      end
+
+      # @param candidates [Array<Object>]
+      # @yieldparam candidate [Object]
+      # @yieldreturn [Array<Boolean, nil>] whether each argument matches
+      # @return [Object, nil] the first where every argument matches, or else the first where none is known not to
+      def best_match(candidates)
+        results = candidates.map { |candidate| [candidate, yield(candidate)] }
+        match = results.find { |_, matches| matches.all? } || results.find { |_, matches| !matches.include?(false) }
+        match&.first
       end
 
       private

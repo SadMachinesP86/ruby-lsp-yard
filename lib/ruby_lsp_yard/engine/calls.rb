@@ -33,7 +33,7 @@ module RubyLspYard
           if method.is_a?(RBS::Definition::Method)
             rbs_return_types(method, namespace, receiver, site)
           else
-            documented_types(method, receiver, &:return_types)
+            documented_types(method, receiver, &:return_types) || attribute_types(method, receiver, site.depth)
           end
         end || []
       end
@@ -67,7 +67,26 @@ module RubyLspYard
         nil
       end
 
+      # An undocumented `attr_reader :foo` returns whatever `@foo` holds
+      #
+      # @return [Array<Type>, nil]
+      def attribute_types(method, receiver, depth)
+        return unless attribute?(method)
+
+        types = variable_types(receiver, "@#{method.unqualified_name.delete_suffix("()")}", depth)
+        types if types.any?
+      end
+
+      def attribute?(method)
+        method.definitions.any? do |definition|
+          definition.is_a?(Rubydex::AttrReaderDefinition) || definition.is_a?(Rubydex::AttrAccessorDefinition)
+        end
+      end
+
       def new_instance(receiver)
+        # This makes a class, not an instance of Struct
+        return [] if receiver.declaration.name == "Struct"
+
         constructor = receiver.methods_named(:new).first
         if constructor.nil? || constructor.owner.name == "Class" || @rbs.definition(receiver.declaration)
           return [receiver.instance]
@@ -168,9 +187,9 @@ module RubyLspYard
         values&.size == 1 ? values : receiver.args
       end
 
-      # Only says no if both sides are known
+      # @return [Boolean, nil] nil if either side is unknown
       def accepts?(expected, actual)
-        return true if expected.empty? || actual.empty?
+        return if expected.empty? || actual.empty?
 
         actual.any? do |type|
           expected.any? do |other|

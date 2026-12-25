@@ -35,6 +35,15 @@ class DocTypesTest < Minitest::Test
     assert_equal [["Foo"], ["Bar"], ["Baz"]], %w[a b c].map { |name| names(@docs.read(comments).param_types(name)) }
   end
 
+  def test_variable_types
+    comments = ["# @type [Foo]", "# @type b [Bar]"]
+    assert_equal ["Foo"], names(@docs.read(comments).variable_types("a"))
+    assert_equal ["Foo", "Bar"], names(@docs.read(comments).variable_types("b"))
+    assert_equal ["Bar"], names(@docs.read(comments).variable_types("b", named_only: true))
+    assert_equal ["Foo"], names(@docs.read(["# @type [Foo] some words"]).variable_types("a"))
+    assert_equal ["Hash"], names(@docs.read(["# @type Hash{Symbol => Foo}"]).variable_types("a"))
+  end
+
   def test_missing_tags
     assert_nil @docs.read([]).return_types
     assert_nil @docs.read(["# Just text"]).return_types

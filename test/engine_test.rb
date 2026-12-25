@@ -101,6 +101,88 @@ class EngineTest < Minitest::Test
   def test_self_referential_loop = assert_infers("", "a = a\na.name|")
   def test_multibyte_source = assert_infers("Address", "a = x.address # é 日本\n'日本'; a.name|")
 
+  # @type
+  def test_inline_type = assert_infers("Address", "# @type [Address]\na = foo\na.name|")
+  def test_inline_type_with_other_comments
+    assert_infers("Address", "# Explains things\n# @type [Address]\n# rubocop:disable Foo\na = foo\na.name|")
+  end
+  def test_inline_type_overrides_inferred = assert_infers("Admin", "# @type [Admin]\na = x\na.name|")
+  def test_inline_type_must_be_adjacent = assert_infers("User", "# @type [Admin]\n\na = x\na.name|")
+  def test_inline_type_for_named_variable = assert_infers("Address", "# @type b [Address]\na, b = foo\nb.name|")
+  def test_inline_type_for_other_variable = assert_infers("User", "# @type b [Address]\na = x\na.name|")
+  def test_undefined_inline_type_is_ignored = assert_infers("User", "# @type [undefined]\na = x\na.name|")
+
+  # Destructuring and other assignments
+  def test_destructuring_values = assert_infers("Address", "a, b = x, x.address\nb.name|")
+  def test_destructuring_tuple = assert_infers("Integer", "a, b = x.pair\nb.name|")
+  def test_destructuring_array = assert_infers("User", "a, b = x.friends\nb.name|")
+  def test_destructuring_splat = assert_infers("Array<User>", "a, *b = x.friends\nb.name|")
+  def test_nested_destructuring_assignment = assert_infers("Address", "(a, b), c = [x, x.address], 1\nb.name|")
+  def test_swap = assert_infers("Address", "a = x\nb = x.address\na, b = b, a\na.name|")
+  def test_rescue = assert_infers("ArgumentError, KeyError", "begin; rescue ArgumentError, KeyError => e; e.name|; end")
+  def test_bare_rescue = assert_infers("StandardError", "begin; rescue => e; e.name|; end")
+  def test_operator_assignment = assert_infers("Integer", "a = 1\na += 1\na.name|")
+
+  # Instance, class and global variables, and constants
+  def test_instance_variable_in_same_method = assert_infers("Address", "@a = x.address\n@a.name|")
+  def test_instance_variable_from_block = assert_infers("Address", "foo { @a = x.address }\n@a.name|")
+  def test_instance_variable_from_initialize
+    assert_infers_variable("User", "@user.name|", "def initialize(user)\n @user = user\nend", "# @param user [User]")
+  end
+  def test_instance_variable_documented = assert_infers_variable("Admin", "@a.name|", "def go\n # @type [Admin]\n @a = foo\nend")
+  def test_instance_variable_with_return_tag
+    assert_infers_variable("Admin", "@a.name|", "def go\n # @return [Admin]\n @a = foo\nend")
+  end
+  def test_instance_variable_memoized = assert_infers_variable("Address", "@a.name|", "def go = @a ||= Address.new")
+  def test_instance_variable_prefers_documentation
+    assert_infers_variable("User", "@a.name|", "def go\n @a = Admin.new\nend\ndef stop\n # @type [User]\n @a = nil\nend")
+  end
+  def test_instance_variable_union
+    assert_infers_variable("User, Address", "@a.name|", "def go\n @a = User.new\nend\ndef stop\n @a = Address.new\n @a = nil\nend")
+  end
+  def test_instance_variable_ignores_vague_assignment
+    assert_infers_variable("Array(User)", "@a.name|", "def go\n @a = []\nend\ndef stop\n @a = [User.new]\nend")
+  end
+  def test_instance_variable_from_documented_attribute
+    assert_infers_variable("Address", "@place.name|", "# @return [Address]\nattr_reader :place\ndef go\n @place = foo\nend")
+  end
+  def test_attribute_from_instance_variable
+    assert_infers_variable("Address", "place.name|", "attr_reader :place\ndef initialize\n @place = Address.new\nend")
+  end
+  def test_self_referential_instance_variable
+    assert_infers_variable("", "@a.name|", "attr_reader :a\ndef go\n @a = a\nend\ndef stop\n @a = @a\nend")
+  end
+  def test_class_level_instance_variable_is_separate
+    assert_infers_variable("", "@a.name|", "@a = User.new\ndef self.go\n @a = User.new\nend")
+  end
+  def test_class_variable = assert_infers_variable("User", "@@a.name|", "@@a = User.new")
+  def test_global_variable = assert_infers_variable("User", "$a.name|", "def go = $a = User.new")
+  def test_core_global = assert_infers("IO", "$stdout.name|")
+  def test_constant = assert_infers_variable("User", "OWNER.name|", "OWNER = User.new")
+  def test_documented_constant = assert_infers_variable("User", "OWNER.name|", "# @type [User]\nOWNER = foo")
+  def test_qualified_constant = assert_infers_variable("User", "::Thing::OWNER.name|", "OWNER = User.new")
+  def test_core_constant = assert_infers("String", "ARGV.first.name|")
+  def test_struct_class_is_not_a_struct = assert_infers_variable("", "POINT.name|", "POINT = Struct.new(:a)")
+
+  def test_constant_with_members_is_a_class
+    assert_infers_variable("Class<Thing::Point>", "Point.name|", "Point = Struct.new(:a)\nclass Point::Origin; end")
+  end
+
+  def test_instance_variable_assigned_in_another_file
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "base.rb")
+      File.write(path, <<~RUBY)
+        class Base
+          # @param user [User]
+          def initialize(user)
+            @user = user
+          end
+        end
+      RUBY
+      assert_infers_source("User", "class Child < Base\n  def go = @user.name|\nend", files: [path])
+    end
+  end
+
   # Core and standard library
   def test_core_return = assert_infers("String", "x.address.city.upcase.name|")
   def test_core_return_through_local = assert_infers("Integer", "a = x.address.city.length\na.name|")
@@ -158,7 +240,7 @@ class EngineTest < Minitest::Test
     assert_infers("Address", "x.places.each_with_index { |(k, v), i| v.name| }")
   end
   def test_splat_block_parameter = assert_infers("Array<Address>", "x.places.each { |k, *rest| rest.name| }")
-  def test_destructuring_array = assert_infers("User", "[x.friends].each { |a, b| b.name| }")
+  def test_destructuring_block_parameter = assert_infers("User", "[x.friends].each { |a, b| b.name| }")
   def test_each_with_object = assert_infers("Hash", "x.friends.each_with_object({}) { |f, memo| memo.name| }")
   def test_numbered_parameter = assert_infers("User", "x.friends.each { _1.name| }")
   def test_numbered_parameters = assert_infers("Address", "x.places.each { [_1, _2.name|] }")
@@ -301,12 +383,16 @@ class EngineTest < Minitest::Test
     RUBY
   end
 
+  def assert_infers_variable(expected, body, members, comment = "")
+    assert_infers_source(expected, "class Thing\n#{comment}\n#{members}\ndef call\n#{body}\nend\nend\n")
+  end
+
   # @param source [String] `|` directly after `name` marks the call whose receiver is inferred
-  def assert_infers_source(expected, source)
+  def assert_infers_source(expected, source, files: [])
     position = source.index("name|")
     source = source.sub("name|", "name")
     graph = Rubydex::Graph.new
-    graph.index_all([RBS_CORE])
+    graph.index_all([RBS_CORE, *files])
     graph.index_source("file:///models.rb", MODELS, "ruby")
     graph.index_source("file:///test.rb", source, "ruby")
     graph.resolve

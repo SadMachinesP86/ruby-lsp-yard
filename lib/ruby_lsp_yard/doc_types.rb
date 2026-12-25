@@ -7,13 +7,19 @@ module RubyLspYard
   #
   # Results are cached by comment text, so an edited comment is simply a different key and nothing needs invalidating.
   class DocTypes
-    # Keeps YARD from parsing the signature in `@overload`. On Ruby 4 that needs the `irb` gem, and without it YARD raises
-    # a LoadError and we would lose every other tag in the comment.
-    #
     # @private
     class TagLibrary < YARD::Tags::Library
+      # Keeps YARD from parsing the signature. On Ruby 4 that needs the `irb` gem, and without it YARD raises a LoadError
+      # and we would lose every other tag in the comment.
       def overload_tag(text)
         YARD::Tags::Tag.new("overload", text)
+      end
+
+      # Solargraph's tag for variables: `@type [Foo]` or `@type name [Foo]`. The brackets are sometimes forgotten.
+      def type_tag(text)
+        name, types = text.match(/\A(?:([@$]*\w+)\s+(?=\[))?(.*)/m).captures
+        types = types.start_with?("[") ? factory.parse_tag_with_types("type", types).types : [types.lines.first&.strip]
+        YARD::Tags::Tag.new("type", "", types&.compact, name)
       end
     end
 

@@ -28,7 +28,44 @@ module RubyLspYard
       namespace(@graph.resolve_constant(name, nesting))
     end
 
+    # @param name [String]
+    # @param nesting [Array<String>]
+    # @return [Rubydex::Constant, Rubydex::Todo, nil] a constant that holds, or may hold, a value rather than a class
+    def find_value(name, nesting)
+      nesting = [] if name.start_with?("::")
+      *path, last = name.delete_prefix("::").split("::")
+      return value_in(find(path.join("::"), nesting), last) if path.any?
+
+      nesting.size.downto(1) do |size|
+        scope = namespace(@graph[nesting.first(size).join("::")])
+        found = scope && value_in(scope, last)
+        return found if found
+      end
+
+      value(@graph[last])
+    end
+
+    # @param name [String] with the leading `$`
+    # @return [Rubydex::GlobalVariable, nil]
+    def find_global(name)
+      declaration = @graph[name]
+      declaration if declaration.is_a?(Rubydex::GlobalVariable)
+    end
+
     private
+
+    def value_in(namespace, name)
+      namespace&.ancestors&.each do |ancestor|
+        found = value(@graph["#{ancestor.name}::#{name}"])
+        return found if found
+      end
+
+      nil
+    end
+
+    def value(declaration)
+      declaration if declaration.is_a?(Rubydex::Constant) || declaration.is_a?(Rubydex::Todo)
+    end
 
     # Yields what `name` could mean: in each enclosing scope, then inherited by the innermost one, then at the top level
     def each_candidate(name, nesting)

@@ -5,7 +5,7 @@ require_relative "engine/variables"
 require_relative "engine/documentation"
 
 module RubyLspYard
-  # Infers the types an expression may have, from YARD tags and local assignments.
+  # Infers the types an expression may have, from YARD tags, assignments and core signatures.
   #
   # Works only on Prism nodes and a rubydex graph and knows nothing about ruby-lsp. Returns an empty array whenever it is
   # not sure. `nil` is left out of results: it is never the interesting receiver for navigation or completion.
@@ -61,7 +61,9 @@ module RubyLspYard
       @doc_types = doc_types
       @rbs = rbs
       @converter = RbsConverter.new(rbs) { |name| @constants.find(name, []) }
+      @assignments = Assignments.new
       @results = {}.compare_by_identity
+      @variables = {}
     end
 
     # @param node [Prism::Node, nil]
@@ -70,6 +72,8 @@ module RubyLspYard
     def infer(node, scope)
       # Results only hold for one state of the graph
       @results.clear
+      @variables.clear
+      @program = scope.nodes.first
       visit(node, scope, 0)
     end
 
@@ -123,19 +127,27 @@ module RubyLspYard
       when Prism::UnlessNode
         visit(node.statements, scope, depth) | visit(node.else_clause, scope, depth)
       when Prism::ConstantReadNode, Prism::ConstantPathNode
-        declaration = @constants.find(node.slice, scope.nesting)
-        declaration ? [Type.new(declaration, singleton: true)] : []
-      when Prism::LocalVariableWriteNode
-        visit(node.value, scope, depth)
+        infer_constant(node.slice, scope, depth)
       when Prism::LocalVariableReadNode
         infer_local(node.name, node.location.start_offset, scope_for(scope, node.depth), depth)
       when Prism::ItLocalVariableReadNode
         infer_block_parameter(scope.nodes.last, :it, scope, depth)
+      when Prism::InstanceVariableReadNode, Prism::ClassVariableReadNode, Prism::GlobalVariableReadNode
+        infer_variable(node.name, node.location.start_offset, scope, depth)
+      when Prism::RequiredParameterNode, Prism::OptionalParameterNode, Prism::RestParameterNode,
+        Prism::RequiredKeywordParameterNode, Prism::OptionalKeywordParameterNode, Prism::KeywordRestParameterNode,
+        Prism::BlockParameterNode
+        infer_local(node.name, node.location.start_offset, scope, depth)
       when Prism::CallNode
         infer_call(node, scope, depth)
       else
-        []
+        Assignments::KINDS.key?(node.class) ? infer_assignment(node, scope, depth) : []
       end
+    end
+
+    # @return [Array<Type>] an Array with the given element types, or nothing if there is no Array class
+    def array_of(types)
+      named("Array").map { |type| Type.new(type.declaration, args: [types]) }
     end
 
     def named(*names)

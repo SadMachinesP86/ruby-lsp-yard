@@ -38,6 +38,13 @@ module RubyLspYard
       params.map { |tag| union([tag]) || [] } unless params.empty?
     end
 
+    # @param name [String, Symbol] variable name
+    # @param named_only [Boolean] whether to skip `@type` tags that don't say which variable they mean
+    # @return [Array<TypeRef>, nil] nil if there is no matching `@type` tag
+    def variable_types(name, named_only: false)
+      union(tagged("type").select { |tag| tag.name == name.to_s || (tag.name.nil? && !named_only) })
+    end
+
     private
 
     def tagged(name)

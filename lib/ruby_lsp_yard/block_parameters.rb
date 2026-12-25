@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
 module RubyLspYard
-  # Works out which of the values passed to a block end up in which of its parameters.
+  # Works out which values end up in which block parameters, or in which variables of `a, b = value`.
   module BlockParameters
     class << self
       # @param block [Prism::BlockNode]
       # @param name [Symbol] parameter name, or `:it`
       # @param values [Array<Array<Type>>] the possible types of each value the block is called with
       # @return [Array<Type>, nil] nil if the type is unknown
-      # @yieldparam type [Type]
+      # @yieldparam types [Array<Type>]
       # @yieldreturn [Array<Type>] an array of the given types, for splat parameters
       def types_for(block, name, values, &array_of)
         parameters = block.parameters
@@ -21,6 +21,18 @@ module RubyLspYard
         when Prism::ItParametersNode
           values.first
         end
+      end
+
+      # @param target [Prism::MultiWriteNode, Prism::MultiTargetNode]
+      # @param name [Symbol] variable name
+      # @param types [Array<Type>] the possible types of the assigned value
+      # @return [Array<Type>, nil] nil if the variable isn't among the targets
+      # @yieldparam types [Array<Type>]
+      # @yieldreturn [Array<Type>] an array of the given types, for splats
+      def destructure(target, name, types, &array_of)
+        rest = target.rest.is_a?(Prism::SplatNode) ? target.rest.expression : target.rest
+        count = target.lefts.size + target.rights.size + (rest ? 1 : 0)
+        find(target.lefts, rest, target.rights, name, unpack(types, count), &array_of)
       end
 
       private
@@ -60,9 +72,7 @@ module RubyLspYard
 
       def match(parameter, name, types, &array_of)
         if parameter.is_a?(Prism::MultiTargetNode)
-          rest = parameter.rest.is_a?(Prism::SplatNode) ? parameter.rest.expression : parameter.rest
-          count = parameter.lefts.size + parameter.rights.size
-          find(parameter.lefts, rest, parameter.rights, name, unpack(types, count), &array_of)
+          destructure(parameter, name, types, &array_of)
         elsif parameter.respond_to?(:name) && parameter.name == name
           types
         end

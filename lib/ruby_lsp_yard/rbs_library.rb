@@ -43,6 +43,13 @@ module RubyLspYard
       builder.env.class_decls[type_name(name)]&.type_params&.size
     end
 
+    # @param name [String] name of a constant or, with the leading `$`, a global variable
+    # @return [RBS::Types::t, nil]
+    def value_type(name)
+      declarations = name.start_with?("$") ? builder.env.global_decls : builder.env.constant_decls
+      declarations[name.start_with?("$") ? name.to_sym : type_name(name)]&.decl&.type
+    end
+
     # @param type [RBS::Types::Alias]
     # @return [RBS::Types::t]
     def expand_alias(type)
