@@ -1,5 +1,8 @@
 # ruby-lsp-yard
 
+> [!WARNING]
+> This plugin is in a very early stage of development. The code is 100% AI-generated and has not yet been human-reviewed, or exercised on any large, mature Ruby codebases for functionality or performance.
+
 A [Ruby LSP](https://github.com/Shopify/ruby-lsp) add-on that infers types from YARD documentation. It improves
 completion, hover, go to definition, signature help and references for method calls:
 
@@ -16,7 +19,7 @@ end
 Needs `ruby-lsp` 0.27.0.beta5 or a later 0.27 version. Add the gem to your project's Gemfile and restart the server:
 
 ```ruby
-gem "ruby-lsp-yard", path: "../ruby-lsp-yard", require: false, group: :development
+gem "ruby-lsp-yard", require: false, group: :development
 ```
 
 ## What it understands
