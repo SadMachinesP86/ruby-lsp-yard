@@ -3,17 +3,25 @@
 require "yard"
 
 module RubyLspYard
-  # Turns raw doc comments into the types named by their YARD tags.
+  # Reads YARD tags in raw doc comments.
   #
   # Results are cached by comment text, so an edited comment is simply a different key and nothing needs invalidating.
   class DocTypes
-    # A type as written in a tag, not yet resolved to a class.
-    #
-    # @!attribute [r] name
-    #   @return [String]
-    # @!attribute [r] params
-    #   @return [Array<TypeRef>] type parameters, e.g. `String` in `Array<String>`
-    TypeRef = Struct.new(:name, :params)
+    # @private
+    class TagLibrary < YARD::Tags::Library
+      # Keeps YARD from parsing the signature. On Ruby 4 that needs the `irb` gem, and without it YARD raises a LoadError
+      # and we would lose every other tag in the comment.
+      def overload_tag(text)
+        YARD::Tags::Tag.new("overload", text)
+      end
+
+      # Solargraph's tag for variables: `@type [Foo]` or `@type name [Foo]`. The brackets are sometimes forgotten.
+      def type_tag(text)
+        name, types = text.match(/\A(?:([@$]*\w+)\s+(?=\[))?(.*)/m).captures
+        types = types.start_with?("[") ? factory.parse_tag_with_types("type", types).types : [types.lines.first&.strip]
+        YARD::Tags::Tag.new("type", "", types&.compact, name)
+      end
+    end
 
     MAX_CACHED_COMMENTS = 5_000
 
@@ -29,51 +37,45 @@ module RubyLspYard
     end
 
     def initialize
-      @tags = {}
+      @docs = {}
     end
 
     # @param comments [Array<String>] comment lines, including the leading `#`
-    # @return [Array<TypeRef>, nil] nil if there is no `@return` tag with types
-    def return_types(comments)
-      types_for(comments) { |tag| tag.tag_name == "return" }
-    end
+    # @return [Doc]
+    def read(comments)
+      text = comments.join("\n")
+      return @docs[text] if @docs.key?(text)
 
-    # @param comments [Array<String>] comment lines, including the leading `#`
-    # @param name [String] parameter name
-    # @return [Array<TypeRef>, nil] nil if there is no matching `@param` tag with types
-    def param_types(comments, name)
-      types_for(comments) { |tag| tag.tag_name == "param" && tag.name&.delete("*&:") == name }
+      @docs.clear if @docs.size >= MAX_CACHED_COMMENTS
+      @docs[text] = build(parse_tags(text.gsub(/^[ \t]*#+ ?/, "")))
     end
 
     private
 
-    def types_for(comments, &matcher)
-      return if comments.empty?
+    def build(tags)
+      overloads = tags.select { |tag| tag.tag_name == "overload" }.map do |tag|
+        signature, content = tag.text.split("\n", 2)
+        Overload.new(signature.to_s, parse_tags(content.to_s)) { |type| parse_type(type) }
+      end
 
-      types = tags(comments.join("\n")).select(&matcher).flat_map { |tag| tag.types || [] }
-      types.flat_map { |type| parse_type(type) } unless types.empty?
+      Doc.new(tags, overloads: overloads) { |type| parse_type(type) }
     end
 
-    def tags(text)
-      return @tags[text] if @tags.key?(text)
+    # @param docstring [String] without the leading `#`
+    def parse_tags(docstring)
+      return [] unless docstring.include?("@")
 
-      @tags.clear if @tags.size >= MAX_CACHED_COMMENTS
-      @tags[text] = parse_tags(text)
-    end
-
-    def parse_tags(text)
-      return [] unless text.include?("@")
-
-      docstring = text.gsub(/^[ \t]*#+ ?/, "")
-      YARD::Logger.instance.enter_level(YARD::Logger::FATAL) { YARD::DocstringParser.new.parse(docstring).tags }
-    rescue StandardError
+      YARD::Logger.instance.enter_level(YARD::Logger::FATAL) do
+        YARD::DocstringParser.new(TagLibrary.new).parse(docstring).tags
+      end
+    rescue StandardError, ScriptError
       []
     end
 
     def parse_type(string)
       PARSER.parse(string).flat_map { |node| convert(node) }
-    rescue SyntaxError, StandardError
-      # YARD signals unparsable types with SyntaxError, which is not a StandardError
+    rescue StandardError, ScriptError
+      # YARD signals unparsable types with SyntaxError, which is a ScriptError
       []
     end
 
@@ -81,11 +83,23 @@ module RubyLspYard
     #
     # @return [Array<TypeRef>]
     def convert(node)
-      members = node.respond_to?(:types) ? node.types : []
-      # Unions in brackets and intersections have no name of their own
-      return members.flat_map { |member| convert(member) } unless node.name
+      case node
+      when YARD::Tags::TypesExplainer::HashCollectionType
+        [TypeRef.new(node.name, [node.key_types, node.value_types].map { |types| convert_all(types) })]
+      when YARD::Tags::TypesExplainer::FixedCollectionType
+        elements = node.types.map { |type| convert(type) }
+        [TypeRef.new(node.name, [elements.flatten.uniq], elements)]
+      else
+        members = node.respond_to?(:types) ? node.types : []
+        # Unions in brackets and intersections have no name of their own
+        return convert_all(members) unless node.name
 
-      [TypeRef.new(node.name, members.flat_map { |member| convert(member) })]
+        [TypeRef.new(node.name, members.map { |member| convert(member) })]
+      end
+    end
+
+    def convert_all(nodes)
+      nodes.flat_map { |node| convert(node) }
     end
   end
 end

@@ -11,5 +11,6 @@ Gem::Specification.new do |spec|
   spec.required_ruby_version = ">= 3.1"
 
   # ruby-lsp is not listed because it manages its own version; the add-on checks compatibility when it loads
+  spec.add_dependency "rbs", ">= 3.10", "< 5"
   spec.add_dependency "yard", "~> 0.9.37"
 end

@@ -2,6 +2,7 @@ PATH
   remote: .
   specs:
     ruby-lsp-yard (0.1.0)
+      rbs (>= 3.10, < 5)
       yard (~> 0.9.37)
 
 GEM
