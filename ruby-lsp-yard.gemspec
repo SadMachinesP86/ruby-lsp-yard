@@ -8,6 +8,8 @@ Gem::Specification.new do |spec|
   spec.authors = ["Derek"]
   spec.summary = "Type inference from YARD documentation for the Ruby LSP"
   spec.files = Dir["lib/**/*.rb", "README.md"]
+  spec.homepage = "https://github.com/SadMachinesP86/ruby-lsp-yard"
+  spec.license = "MIT"
   spec.required_ruby_version = ">= 3.1"
 
   # ruby-lsp is not listed because it manages its own version; the add-on checks compatibility when it loads
